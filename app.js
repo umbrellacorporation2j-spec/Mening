@@ -3016,8 +3016,71 @@
     reader.readAsDataURL(file);
   }
 
+
+  /* ---------- Custom In-App iOS Frosted Popover Picker (Replaces OS <select>) ---------- */
+  let activeSelectEl = null;
+  function openIosPickerForSelect(sel) {
+    if (!sel || sel.disabled) return;
+    activeSelectEl = sel;
+    const bg = $('#iosPickerBg');
+    const titleEl = $('#iosPickerTitle');
+    const listEl = $('#iosPickerList');
+    if (!bg || !listEl) return;
+
+    const field = sel.closest('.field, .si');
+    const lbl = field ? field.querySelector('label, .lb') : null;
+    if (titleEl) titleEl.textContent = (lbl && lbl.textContent.trim()) || 'اختر';
+
+    const opts = Array.from(sel.options || []);
+    listEl.innerHTML = opts.map((o) => {
+      const selected = o.value === sel.value;
+      return '<button type="button" class="ios-opt ' + (selected ? 'sel' : '') + '" data-val="' + esc(o.value) + '">' +
+        '<span>' + esc(o.textContent) + '</span>' +
+        '<svg class="ios-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>' +
+      '</button>';
+    }).join('');
+
+    listEl.onclick = (e) => {
+      const btn = e.target.closest('.ios-opt');
+      if (!btn || !activeSelectEl) return;
+      $$('.ios-opt', listEl).forEach((b) => b.classList.remove('sel', 'picking'));
+      btn.classList.add('picking', 'sel');
+      const val = btn.dataset.val;
+      const targetSel = activeSelectEl;
+      setTimeout(() => {
+        targetSel.value = val;
+        targetSel.dispatchEvent(new Event('change', { bubbles: true }));
+        closeIosPicker();
+      }, 280);
+    };
+
+    bg.classList.add('show');
+  }
+
+  function closeIosPicker() {
+    const bg = $('#iosPickerBg');
+    if (bg) bg.classList.remove('show');
+    activeSelectEl = null;
+  }
+
   /* ---------- Event Binding & Boot ---------- */
   function bindEvents() {
+    // Intercept native OS <select> dropdowns with in-app iOS frosted popover picker
+    document.addEventListener('mousedown', (e) => {
+      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      if (sel && !sel.disabled) {
+        e.preventDefault();
+        openIosPickerForSelect(sel);
+      }
+    }, true);
+    document.addEventListener('touchstart', (e) => {
+      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      if (sel && !sel.disabled) {
+        e.preventDefault();
+        openIosPickerForSelect(sel);
+      }
+    }, { passive: false, capture: true });
+
     // Bottom Tabs
     $$('.tab').forEach((t) => t.addEventListener('click', () => go(t.dataset.s)));
 
@@ -3160,7 +3223,7 @@
     toggleCommunityCall, leaveCommunityCall,
     toggleDark: () => { state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark'; applyPrefs(); scheduleCloudSave(); },
     togglePrefKey: (k) => { state.prefs[k] = state.prefs[k] === false ? true : false; applyPrefs(); scheduleCloudSave(); },
-    closeCtx,
+    closeCtx, closeIosPicker,
     // Test helpers (read-only / deterministic unit verification)
     _state: state,
     _normCode: normCode,
