@@ -652,7 +652,7 @@ textarea.input-field { resize: vertical; min-height: 76px; font-family: inherit;
   background: var(--surface-1); display: inline-flex; align-items: center; gap: 6px;
 }
 .admin-tab.active { background: var(--primary); color: #fff; }
-.admin-panel { display: none; padding: 0 14px; }
+.admin-panel { display: block; padding: 0 0 18px; }
 .admin-panel.active { display: block; }
 
 .audit-row {

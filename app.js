@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V1.0';
+  const APP_VERSION = 'V1.0.1';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -1155,7 +1155,7 @@
     if ($('#setName')) $('#setName').textContent = u.name || 'مستخدم';
     if ($('#setEmail')) $('#setEmail').textContent = u.email || '—';
     if ($('#setProvider')) $('#setProvider').textContent = u.provider === 'google' ? 'Google' : (u.provider === 'email' ? 'بريد إلكتروني' : 'زائر');
-    if ($('#appVersionFooter')) $('#appVersionFooter').textContent = 'MENING · الإصدار ' + APP_VERSION;
+    if ($('#appVersionFooter')) $('#appVersionFooter').textContent = APP_VERSION;
     if ($('#setCode')) $('#setCode').textContent = codeText;
     if ($('#subCodeVal')) $('#subCodeVal').textContent = codeText;
     if ($('#tgRevokeOld')) $('#tgRevokeOld').classList.toggle('on', !!(state.privacy && state.privacy.revokeOldCode));
@@ -2643,6 +2643,8 @@
 
     const panel = $('#adminPanelBody');
     if (!panel) return;
+    panel.classList.add('active');
+    panel.style.display = 'block';
     const tab = state.activeAdminTab;
 
     if (tab === 'info') {
