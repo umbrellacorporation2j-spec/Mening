@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mening-v21';
+const CACHE_NAME = 'mening-v22';
 const PRECACHE_ASSETS = [
   'index.html',
   'styles.css',
@@ -32,25 +32,16 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
 
-  const isNav = e.request.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('/index.html');
-  if (isNav) {
+  // Network-first for code & HTML so updates ALWAYS apply immediately without stale cache!
+  const isCodeOrNav = e.request.mode === 'navigate'
+    || url.pathname.endsWith('/')
+    || url.pathname.endsWith('/index.html')
+    || url.pathname.endsWith('/app.js')
+    || url.pathname.endsWith('/styles.css');
+
+  if (isCodeOrNav) {
     e.respondWith(
       fetch(e.request.url, { cache: 'no-store', credentials: 'same-origin' })
-        .then((resp) => {
-          if (resp && resp.ok) {
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then((c) => c.put('index.html', copy));
-          }
-          return resp;
-        })
-        .catch(() => caches.match('index.html'))
-    );
-    return;
-  }
-
-  e.respondWith(
-    caches.match(e.request).then((cached) => {
-      const fetchPromise = fetch(e.request)
         .then((resp) => {
           if (resp && resp.ok) {
             const copy = resp.clone();
@@ -58,9 +49,19 @@ self.addEventListener('fetch', (e) => {
           }
           return resp;
         })
-        .catch(() => cached || new Response('', { status: 504 }));
-      return cached || fetchPromise;
-    })
+        .catch(() => caches.match(e.request).then((c) => c || caches.match('index.html')))
+    );
+    return;
+  }
+
+  e.respondWith(
+    caches.match(e.request).then((cached) => cached || fetch(e.request).then((resp) => {
+      if (resp && resp.ok) {
+        const copy = resp.clone();
+        caches.open(CACHE_NAME).then((c) => c.put(e.request, copy));
+      }
+      return resp;
+    }).catch(() => new Response('', { status: 504 })))
   );
 });
 

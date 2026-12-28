@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V1.0.2';
+  const APP_VERSION = 'V1.0.3';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -313,38 +313,24 @@
     }
   }
 
+  function purgeLegacyKeys() {
+    try {
+      ['mening_user', 'mening_contacts', 'mening_communities', 'mening_history', 'mening_prefs', 'mening_legacy_migrated_to'].forEach((k) => {
+        localStorage.removeItem(k);
+      });
+    } catch (_) {}
+  }
+
   function loadLocalFor(uid) {
+    if (!uid) return null;
     try {
       const raw = localStorage.getItem(storageKey(uid));
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-      // One-time migration from legacy unscoped keys (STRICTLY locked to a single UID!)
-      const migratedTo = localStorage.getItem('mening_legacy_migrated_to');
-      if (migratedTo && migratedTo !== uid) return null;
-      const legacy = readLegacyLocal();
-      if (!migratedTo && legacy.u && (legacy.u.code || (legacy.ct && legacy.ct.length))) {
-        localStorage.setItem('mening_legacy_migrated_to', uid);
-        const cleanCode = normCode(legacy.u.code);
-        return {
-          user: {
-            uid,
-            code: cleanCode && cleanCode !== LEGACY_DEMO_CODE ? cleanCode : '',
-            previousCodes: [],
-            codeRotationMode: 'locked',
-            autoRotateHours: 168,
-            lastCodeRotatedAt: 0,
-            name: legacy.u.name || 'مستخدم',
-            email: legacy.u.email || '',
-            provider: legacy.u.provider || 'guest',
-            photo: legacy.u.photo || null
-          },
-          contacts: Array.isArray(legacy.ct) ? dedupeContacts(legacy.ct) : [],
-          communities: Array.isArray(legacy.cm) ? legacy.cm : [],
-          history: Array.isArray(legacy.h) ? normalizeHistory(legacy.h) : [],
-          prefs: legacy.p ? { theme: 'light', quality: '720p', video: true, notif: true, ...legacy.p } : { ...state.prefs }
-        };
+        // STRICT UID OWNERSHIP CHECK: never load cached data belonging to a different UID!
+        if (parsed && typeof parsed === 'object' && parsed.user && parsed.user.uid === uid) {
+          return parsed;
+        }
       }
     } catch (_) {}
     return null;
@@ -352,7 +338,8 @@
 
   function saveLocal() {
     try {
-      const uid = state.user.uid || getOrCreateGuestUid();
+      if (!state.user.uid) return;
+      const uid = state.user.uid;
       const payload = {
         user: state.user,
         contacts: state.contacts,
@@ -623,7 +610,8 @@
     if (state.authLoading && state.user.uid === fu.uid) return;
     state.authLoading = true;
     state.syncing = true;
-    // CRITICAL: Always wipe previous account data from memory BEFORE loading the new UID
+    // CRITICAL: Purge legacy unscoped keys & wipe previous account data from memory BEFORE loading the new UID
+    purgeLegacyKeys();
     resetAccountState();
 
     try {
@@ -1077,6 +1065,7 @@
     cleanupPresence();
     releaseWakeLock();
     resetAccountState();
+    purgeLegacyKeys();
     try { localStorage.removeItem('mening_last_uid'); } catch (_) {}
     applyUserUI();
     renderContacts();
