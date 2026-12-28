@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V2.1';
+  const APP_VERSION = 'V2.1.1';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -4194,7 +4194,7 @@
         call.answered = true;
         stream.getTracks().forEach((t) => pc.addTrack(t, stream));
         await pc.setRemoteDescription(remoteOffer);
-        for (const ice of pendingIce) { try { await pc.addIceCandidate(ice); } catch (_) {} }
+        while (pendingIce.length) { const ice = pendingIce.shift(); try { await pc.addIceCandidate(ice); } catch (_) {} }
         const ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
         await ref.update({ status: 'accepted', answer: { type: 'answer', sdp: ans.sdp }, ts: Date.now() });
@@ -4209,7 +4209,18 @@
       }
     };
 
-    pc.ontrack = (e) => { if (e.streams && e.streams[0]) call.emit('stream', e.streams[0]); };
+    const remoteStream = new MediaStream();
+    pc.ontrack = (e) => {
+      if (e.streams && e.streams[0]) {
+        e.streams[0].getTracks().forEach((tr) => {
+          if (!remoteStream.getTracks().includes(tr)) remoteStream.addTrack(tr);
+        });
+      }
+      if (e.track && !remoteStream.getTracks().includes(e.track)) {
+        remoteStream.addTrack(e.track);
+      }
+      call.emit('stream', remoteStream);
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         ref.collection('candidates').add({
@@ -4245,7 +4256,7 @@
       if (isCaller && d.status === 'accepted' && d.answer && !call.answered) {
         call.answered = true;
         pc.setRemoteDescription(d.answer).then(async () => {
-          for (const ice of pendingIce) { try { await pc.addIceCandidate(ice); } catch (_) {} }
+          while (pendingIce.length) { const ice = pendingIce.shift(); try { await pc.addIceCandidate(ice); } catch (_) {} }
         }).catch(() => {});
       } else if (['rejected', 'ended', 'missed'].includes(d.status) && !call.closed) {
         call.closed = true;
@@ -4295,17 +4306,7 @@
     showCallScreen({ name, code: resolvedCode, photo, video, stateText: 'جاري الاتصال...' });
     attachLocalVideo(stream);
 
-    call.on('stream', (remote) => {
-      const rv = $('#remoteVideo');
-      rv.srcObject = remote;
-      rv.play().catch(() => {});
-      if (remote.getVideoTracks().length) $('#callCenter').style.opacity = '0';
-      if (!state.callStartedAt) {
-        state.callStartedAt = Date.now();
-        $('#callRing').classList.remove('ringing');
-        startCallTimer();
-      }
-    });
+    call.on('stream', (remote) => attachRemoteMedia(remote));
     call.on('close', () => endCall(true));
 
     try {
@@ -4381,9 +4382,50 @@
     });
   }
 
+  function unlockCallAudio() {
+    try {
+      const ra = $('#remoteAudio');
+      if (ra) {
+        ra.muted = false;
+        ra.volume = 1;
+        // Brief silent play attempt within the user tap gesture unlocks iOS/Android autoplay
+        const p = ra.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  function attachRemoteMedia(remote) {
+    const ra = $('#remoteAudio');
+    const rv = $('#remoteAudio') || $('#remoteVideo');
+    if (ra) {
+      ra.srcObject = remote;
+      ra.muted = false;
+      ra.volume = 1;
+      ra.play().catch(() => {
+        // Retry once on next user interaction if browser still gated autoplay
+        document.addEventListener('pointerdown', () => { ra.play().catch(() => {}); }, { once: true });
+      });
+    }
+    if (rv) {
+      rv.srcObject = remote;
+      rv.muted = true; // Audio comes cleanly from #remoteAudio with zero echo
+      if (remote.getVideoTracks().length) {
+        rv.play().catch(() => {});
+        if ($('#callCenter')) $('#callCenter').style.opacity = '0';
+      }
+    }
+    if (!state.callStartedAt) {
+      state.callStartedAt = Date.now();
+      if ($('#callRing')) $('#callRing').classList.remove('ringing');
+      startCallTimer();
+    }
+  }
+
   async function acceptIncoming() {
     const call = state.pendingCall;
     if (!call) return;
+    unlockCallAudio();
     stopRing();
     state.pendingCall = null;
     let stream;
@@ -4408,17 +4450,7 @@
     showCallScreen({ name: displayName, code: call.remoteCode, photo: c ? c.photo : null, video: call.video, stateText: 'جاري الاتصال...' });
     attachLocalVideo(stream);
 
-    call.on('stream', (remote) => {
-      const rv = $('#remoteVideo');
-      rv.srcObject = remote;
-      rv.play().catch(() => {});
-      if (remote.getVideoTracks().length) $('#callCenter').style.opacity = '0';
-      if (!state.callStartedAt) {
-        state.callStartedAt = Date.now();
-        $('#callRing').classList.remove('ringing');
-        startCallTimer();
-      }
-    });
+    call.on('stream', (remote) => attachRemoteMedia(remote));
     call.on('close', () => endCall(true));
     await call.answer(stream);
   }
