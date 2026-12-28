@@ -180,9 +180,18 @@ service cloud.firestore {
           && isTs(request.resource.data.createdAt)
           && (!('replyTo' in request.resource.data) || request.resource.data.replyTo == null || request.resource.data.replyTo is map)
           && request.resource.data.keys().hasOnly([
-            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'createdAt'
+            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'reactions', 'deleted', 'deletedByMod', 'deletedAt', 'createdAt'
           ]);
-        allow update: if false;
+        allow update: if isSignedIn() && (
+          // Any community member can toggle reactions on a message
+          (isCommunityMember(roomCode)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']))
+          ||
+          // Sender or moderator/owner can soft-delete for everyone with audit label
+          ((resource.data.senderUid == request.auth.uid || isCommunityMod(roomCode))
+            && request.resource.data.deleted == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deletedByMod', 'deletedAt', 'text']))
+        );
         allow delete: if isSignedIn() && (
           resource.data.senderUid == request.auth.uid ||
           isCommunityMod(roomCode)

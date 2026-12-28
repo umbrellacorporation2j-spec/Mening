@@ -22,6 +22,7 @@
     ]
   };
 
+  const APP_VERSION = 'V1.0';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -152,7 +153,8 @@
     selectedContactIds: new Set(),
 
     currentRoom: null,
-    roomMessages: new Map(), // msgId -> msg object (deduped)
+    roomMessages: new Map(),
+    hiddenMsgIds: new Set(), // msgId -> msg object (deduped)
     roomMsgUnsub: null,
     roomDocUnsub: null,
     offlineMsgQueue: [],
@@ -1153,6 +1155,7 @@
     if ($('#setName')) $('#setName').textContent = u.name || 'مستخدم';
     if ($('#setEmail')) $('#setEmail').textContent = u.email || '—';
     if ($('#setProvider')) $('#setProvider').textContent = u.provider === 'google' ? 'Google' : (u.provider === 'email' ? 'بريد إلكتروني' : 'زائر');
+    if ($('#appVersionFooter')) $('#appVersionFooter').textContent = 'MENING · الإصدار ' + APP_VERSION;
     if ($('#setCode')) $('#setCode').textContent = codeText;
     if ($('#subCodeVal')) $('#subCodeVal').textContent = codeText;
     if ($('#tgRevokeOld')) $('#tgRevokeOld').classList.toggle('on', !!(state.privacy && state.privacy.revokeOldCode));
@@ -1599,12 +1602,14 @@
       isOwner ? 'حذف المجتمع' : 'مغادرة المجتمع',
       isOwner ? ('سيتم حذف مجتمع «' + c.name + '» نهائياً.') : ('هل تريد إزالة مجتمع «' + c.name + '» من قائمتك؟'),
       async () => {
+        closeModal('confirmModal');
+        state.communities = state.communities.filter((x) => normCode(x.code) !== nc);
+        if (state.currentRoom && normCode(state.currentRoom.code) === nc) closeRoom();
+        scheduleCloudSave(true);
+        renderCommunities();
         if (isOwner && isSignedInCloud()) {
           try { await state.fbDb.collection('communities').doc(nc).delete(); } catch (_) {}
         }
-        state.communities = state.communities.filter((x) => normCode(x.code) !== nc);
-        scheduleCloudSave(true);
-        renderCommunities();
         toast(isOwner ? 'تم حذف المجتمع' : 'تمت مغادرة المجتمع');
       },
       isOwner ? 'حذف نهائي' : 'مغادرة'
@@ -1778,7 +1783,24 @@
   }
 
   /* ---------- Communities & Telegram-Style Admin Hub ---------- */
+  const COM_ICONS = {
+    users: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>',
+    shield: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    star: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>',
+    bolt: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>',
+    globe: '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>',
+    code: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg>',
+    music: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+    book: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg>'
+  };
+  function comAvatarInner(c) {
+    if (c && c.photo) return '<img src="' + esc(c.photo) + '" alt="">';
+    if (c && c.icon && COM_ICONS[c.icon]) return COM_ICONS[c.icon];
+    return esc(((c && c.name) || 'م')[0]);
+  }
+
   const DEFAULT_PERMS = {
+    canEditInfo: false,
     canSendMessages: true,
     canSendLinks: true,
     canStartCalls: true,
@@ -1802,6 +1824,7 @@
       name: (d && d.name) || ('مجتمع ' + (codeFallback || '')),
       description: (d && d.description) || '',
       photo: (d && d.photo) || null,
+      icon: (d && d.icon) || '',
       type: (d && d.type) || 'both',
       approve: !!(d && d.approve),
       ownerUid: (d && d.ownerUid) || '',
@@ -2068,9 +2091,7 @@
     }
     const tLabel = { text: 'نصي', video: 'فيديو', both: 'نصي + فيديو' };
     box.innerHTML = '<div class="tg-list">' + state.communities.map((c) => {
-      const av = c.photo
-        ? '<div class="avatar"><img src="' + esc(c.photo) + '" alt=""></div>'
-        : '<div class="avatar" style="background:' + senderColor(c.code) + ';color:#fff">' + esc((c.name || 'م')[0]) + '</div>';
+      const av = '<div class="avatar" style="background:' + (c.photo ? 'transparent' : senderColor(c.code)) + ';color:#fff">' + comAvatarInner(c) + '</div>';
       const sub = c.description ? esc(c.description) : ((c.memberCount || 1) + ' عضو · ' + (tLabel[c.type] || 'نصي + فيديو'));
       return '<div class="tg-row" data-openroom="' + esc(c.code) + '">' +
         av +
@@ -2105,14 +2126,9 @@
     $('#roomMeta').textContent = ((r.memberUids || []).length || 1) + ' عضو · ' + roleTxt + slowTxt;
     const av = $('#roomAvatar');
     if (av) {
-      if (r.photo) {
-        av.innerHTML = '<img src="' + esc(r.photo) + '" alt="">';
-        av.style.background = 'transparent';
-      } else {
-        av.textContent = (r.name || 'م')[0];
-        av.style.background = senderColor(r.code);
-        av.style.color = '#fff';
-      }
+      av.innerHTML = comAvatarInner(r);
+      av.style.background = r.photo ? 'transparent' : senderColor(r.code);
+      av.style.color = '#fff';
     }
     const pinBanner = $('#pinnedBanner');
     if (pinBanner) {
@@ -2178,7 +2194,14 @@
 
     const ref = state.fbDb.collection('communities').doc(nc);
     state.roomDocUnsub = ref.onSnapshot((snap) => {
-      if (!snap.exists) return;
+      if (!snap.exists) {
+        state.communities = state.communities.filter((x) => normCode(x.code) !== nc);
+        scheduleCloudSave(true);
+        closeRoom();
+        renderCommunities();
+        toast('تم حذف هذا المجتمع');
+        return;
+      }
       state.currentRoom = normCommunity(snap.data() || {}, nc);
       syncRoomHeaderUI();
       if (state.currentScreen === 'com-admin') renderComAdmin();
@@ -2264,7 +2287,9 @@
   function renderRoomMessages() {
     const box = $('#roomChat');
     if (!box) return;
-    const msgs = Array.from(state.roomMessages.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const msgs = Array.from(state.roomMessages.values())
+      .filter((m) => !state.hiddenMsgIds.has(m.id))
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     if (!msgs.length) {
       box.innerHTML = '<div style="margin:auto;text-align:center;color:var(--ink-3);font-size:13px;background:var(--surface);padding:8px 16px;border-radius:999px">لا توجد رسائل بعد. ابدأ المحادثة!</div>';
       return;
@@ -2282,10 +2307,27 @@
       const replyHtml = m.replyTo && m.replyTo.text
         ? '<div class="msg-reply"><div class="rn">' + esc(m.replyTo.senderName || 'رسالة') + '</div><div class="rt">' + esc(m.replyTo.text) + '</div></div>'
         : '';
+      if (m.deleted) {
+        const delText = m.deletedByMod ? 'تم حذف هذه الرسالة بواسطة المشرف' : 'تم حذف هذه الرسالة';
+        return '<div class="msg-bubble deleted ' + (isMe ? 'me' : '') + '" data-msgid="' + esc(m.id) + '">' +
+          '<div class="msg-text">' + IC.ban + ' <span>' + delText + '</span></div>' +
+          '<div class="msg-foot"><span>' + t + '</span></div>' +
+        '</div>';
+      }
+      const rxEntries = m.reactions && typeof m.reactions === 'object'
+        ? Object.entries(m.reactions).filter(([, arr]) => Array.isArray(arr) && arr.length > 0)
+        : [];
+      const rxHtml = rxEntries.length
+        ? '<div class="msg-reactions">' + rxEntries.map(([em, arr]) => {
+            const mine = arr.includes(state.user.uid);
+            return '<button type="button" class="react-pill ' + (mine ? 'mine' : '') + '" data-react="' + esc(em) + '" data-rmsg="' + esc(m.id) + '">' + esc(em) + ' ' + arr.length + '</button>';
+          }).join('') + '</div>'
+        : '';
       return '<div class="msg-bubble ' + (isMe ? 'me ' : '') + (m.status === 'failed' ? 'failed' : '') + '" data-msgid="' + esc(m.id) + '">' +
         (!isMe ? '<div class="msg-sender" style="color:' + senderColor(m.senderUid || m.senderCode) + '">' + esc(m.senderName || m.senderCode || 'عضو') + '</div>' : '') +
         replyHtml +
         '<div class="msg-text">' + esc(m.text) + '</div>' +
+        rxHtml +
         '<div class="msg-foot">' + (pinnedId === m.id ? IC.pin + ' ' : '') + '<span>' + stTxt + '</span>' + (isMe ? (statusIcon[m.status] || '') : '') + '</div>' +
       '</div>';
     }).join('');
@@ -2294,11 +2336,37 @@
     if (nearBottom) box.scrollTop = box.scrollHeight;
 
     box.onclick = (e) => {
+      const rx = e.target.closest('[data-react]');
+      if (rx) { e.stopPropagation(); toggleMsgReaction(rx.dataset.rmsg, rx.dataset.react); return; }
       const fail = e.target.closest('.msg-bubble.failed');
       if (fail) { retryMessage(fail.dataset.msgid); return; }
       const bub = e.target.closest('.msg-bubble');
       if (bub && bub.dataset.msgid) openMsgContextMenu(bub.dataset.msgid);
     };
+  }
+
+  async function toggleMsgReaction(msgId, emoji) {
+    const m = state.roomMessages.get(msgId);
+    const r = state.currentRoom;
+    if (!m || !r || m.deleted) return;
+    const reactions = (m.reactions && typeof m.reactions === 'object') ? JSON.parse(JSON.stringify(m.reactions)) : {};
+    const list = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
+    if (list.includes(state.user.uid)) {
+      reactions[emoji] = list.filter((u) => u !== state.user.uid);
+    } else {
+      reactions[emoji] = list.concat(state.user.uid);
+    }
+    m.reactions = reactions;
+    renderRoomMessages();
+    if (isSignedInCloud()) {
+      try {
+        await state.fbDb.collection('communities').doc(normCode(r.code)).collection('messages').doc(msgId).update({ reactions });
+      } catch (_) {}
+    }
+  }
+
+  function showVersionInfo() {
+    toast('إصدار تطبيق MENING الحالي: ' + APP_VERSION + ' (تحديثات: V1.1 ثم V1.1.1 ثم V2.0)');
   }
 
   function openMsgContextMenu(msgId) {
@@ -2310,7 +2378,10 @@
     const canPin = canUserPinInRoom(r);
     const canDel = isMe || isRoomMod(r);
     const isPinned = r.pinnedMsg && r.pinnedMsg.id === msgId;
+    if (m.deleted) return;
+    const emojis = ['❤️', '👍', '😂', '🔥', '👏', '😮'];
     const items = [
+      '<div class="react-bar">' + emojis.map((em) => '<button type="button" data-mreact="' + em + '">' + em + '</button>').join('') + '</div>',
       '<button type="button" class="sheet-item" data-mact="reply">' + IC.reply + '<span>رد على الرسالة</span></button>',
       '<button type="button" class="sheet-item" data-mact="copy">' + IC.copy + '<span>نسخ النص</span></button>'
     ];
@@ -2318,14 +2389,17 @@
       items.push('<button type="button" class="sheet-item" data-mact="pin">' + IC.pin + '<span>' + (isPinned ? 'إلغاء تثبيت الرسالة' : 'تثبيت في أعلى المجتمع') + '</span></button>');
     }
     if (canDel) {
-      items.push('<button type="button" class="sheet-item danger" data-mact="delete">' + IC.trash + '<span>حذف الرسالة</span></button>');
+      items.push('<button type="button" class="sheet-item danger" data-mact="delAll">' + IC.trash + '<span>حذف لدى الجميع</span></button>');
     }
+    items.push('<button type="button" class="sheet-item" data-mact="delMe">' + IC.trash + '<span>حذف لدي فقط</span></button>');
     const list = $('#msgCtxItems');
     if (list) list.innerHTML = items.join('');
     const bg = $('#msgCtxSheetBg');
     if (bg) bg.classList.add('show');
     if (list) {
       list.onclick = (e) => {
+        const rbtn = e.target.closest('[data-mreact]');
+        if (rbtn) { closeMsgCtx(); toggleMsgReaction(m.id, rbtn.dataset.mreact); return; }
         const btn = e.target.closest('[data-mact]');
         if (!btn) return;
         const act = btn.dataset.mact;
@@ -2344,6 +2418,33 @@
             updateCommunityDoc(r.code, { pinnedMsg: { id: m.id, text: m.text.slice(0, 200), senderName: m.senderName || '', pinnedAt: Date.now() } }, 'ثبّت رسالة: ' + m.text.slice(0, 24));
             toast('تم تثبيت الرسالة');
           }
+        } else if (act === 'delMe') {
+          state.hiddenMsgIds.add(m.id);
+          renderRoomMessages();
+          toast('تم إخفاء الرسالة لديك فقط');
+        } else if (act === 'delAll') {
+          const byMod = !isMe && isRoomMod(r);
+          askConfirm('حذف لدى الجميع', byMod ? 'سيظهر لجميع الأعضاء: تم حذف هذه الرسالة بواسطة المشرف.' : 'سيتم حذف الرسالة لدى جميع الأعضاء.', async () => {
+            closeModal('confirmModal');
+            m.deleted = true;
+            m.deletedByMod = byMod;
+            m.text = '';
+            m.deletedAt = Date.now();
+            renderRoomMessages();
+            if (isSignedInCloud()) {
+              try {
+                await state.fbDb.collection('communities').doc(normCode(r.code)).collection('messages').doc(m.id).update({
+                  deleted: true, deletedByMod: byMod, text: '', deletedAt: m.deletedAt
+                });
+              } catch (_) {
+                toast('تعذر تحديث الحذف على الخادم');
+              }
+            }
+            if (r.pinnedMsg && r.pinnedMsg.id === m.id) {
+              updateCommunityDoc(r.code, { pinnedMsg: null }, 'حذف رسالة مثبتة');
+            }
+            toast('تم حذف الرسالة لدى الجميع');
+          }, 'حذف للجميع');
         } else if (act === 'delete') {
           askConfirm('حذف الرسالة', 'هل تريد حذف هذه الرسالة نهائياً؟', async () => {
             state.roomMessages.delete(m.id);
@@ -2566,6 +2667,9 @@
           (isMod ? '<div class="field" style="padding:8px 14px 12px"><label>الوضع البطيء (Slow Mode)</label><select id="admSlow" class="inp">' +
             slowOpts.map(([v, lbl]) => '<option value="' + v + '"' + (Number(r.slowModeSec) === v ? ' selected' : '') + '>' + lbl + '</option>').join('') +
           '</select></div>' : '') +
+          (isMod ? '<div class="set-hdr">أيقونة جاهزة للمجتمع</div><div class="icon-picker-grid" id="admIconGrid">' +
+            Object.keys(COM_ICONS).map((k) => '<button type="button" class="icon-pick-btn ' + (r.icon === k ? 'sel' : '') + '" data-iconpick="' + k + '">' + COM_ICONS[k] + '</button>').join('') +
+          '</div>' : '') +
           (isMod ? '<div style="padding:0 14px 14px"><button type="button" class="btn-primary btn-full" id="admSaveInfoBtn">حفظ التغييرات</button></div>' : '') +
         '</div>' +
         '<div class="set-card">' +
@@ -2596,25 +2700,31 @@
           if (ok) toast('تم حفظ معلومات المجتمع');
         };
       }
-      if ($('#admCopyCodeBtn')) $('#admCopyCodeBtn').onclick = () => copyText(r.code, 'تم نسخ رمز الدعوة');
+      if ($('#admIconGrid')) $('#admIconGrid').onclick = async (e) => { const b = e.target.closest('[data-iconpick]'); if (!b) return; const k = b.dataset.iconpick; await updateCommunityDoc(r.code, { icon: k, photo: null }, 'غيّر أيقونة المجتمع'); toast('تم تغيير أيقونة المجتمع'); };
+      if ($('#admCopyCodeBtn')) $('#admCopyCodeBtn').onclick = () => copyText('انضم إلى مجتمع ' + r.name + ' على MENING عبر الرمز: ' + r.code, 'تم نسخ رابط ودعوة المجتمع');
       if ($('#admUnpinBtn')) $('#admUnpinBtn').onclick = () => { updateCommunityDoc(r.code, { pinnedMsg: null }, 'ألغى تثبيت رسالة'); toast('تم إلغاء التثبيت'); };
       if ($('#admLeaveBtn')) {
         $('#admLeaveBtn').onclick = () => askConfirm('مغادرة المجتمع', 'هل تريد مغادرة هذا المجتمع؟', () => {
+          closeModal('confirmModal');
           state.communities = state.communities.filter((c) => normCode(c.code) !== normCode(r.code));
-          saveLocal();
+          scheduleCloudSave(true);
           closeRoom();
+          renderCommunities();
           toast('تمت مغادرة المجتمع');
         }, 'مغادرة');
       }
       if ($('#admDeleteBtn')) {
         $('#admDeleteBtn').onclick = () => askConfirm('حذف المجتمع', 'سيتم حذف المجتمع نهائياً لدى جميع الأعضاء.', async () => {
-          if (isSignedInCloud()) {
-            try { await state.fbDb.collection('communities').doc(normCode(r.code)).delete(); } catch (_) {}
-          }
-          state.communities = state.communities.filter((c) => normCode(c.code) !== normCode(r.code));
+          closeModal('confirmModal');
+          const nc = normCode(r.code);
+          state.communities = state.communities.filter((c) => normCode(c.code) !== nc);
           scheduleCloudSave(true);
           closeRoom();
-          toast('تم حذف المجتمع');
+          renderCommunities();
+          if (isSignedInCloud()) {
+            try { await state.fbDb.collection('communities').doc(nc).delete(); } catch (_) {}
+          }
+          toast('تم حذف المجتمع نهائياً');
         }, 'حذف نهائي');
       }
     } else if (tab === 'perms' && isMod) {
@@ -2623,7 +2733,8 @@
         ['canSendLinks', 'إرسال الروابط', 'السماح بمشاركة روابط الويب'],
         ['canStartCalls', 'المكالمات الجماعية', 'السماح للأعضاء ببدء أو دخول المكالمات'],
         ['canPinMessages', 'تثبيت الرسائل', 'منح الأعضاء صلاحية تثبيت الرسائل'],
-        ['canInvite', 'دعوة أعضاء جدد', 'السماح بمشاركة رمز الدعوة']
+        ['canInvite', 'دعوة أعضاء جدد', 'السماح بمشاركة رمز الدعوة'],
+        ['canEditInfo', 'تعديل معلومات المجتمع', 'تعديل الاسم والوصف والصورة والأيقونة']
       ];
       panel.innerHTML =
         '<div class="set-card">' +
@@ -2661,6 +2772,7 @@
       const q = (state.adminMemberQuery || '').trim().toLowerCase();
       const members = (r.memberList || []).filter((m) => !q || (m.name || '').toLowerCase().includes(q) || (m.code || '').toLowerCase().includes(q));
       panel.innerHTML =
+        (isMod ? '<div style="display:flex;gap:8px;margin:0 12px 10px"><input id="admAddMemCode" class="inp" placeholder="إضافة عضو بالرمز..." style="flex:1;min-height:40px"><button type="button" class="btn-primary" id="admAddMemBtn" style="min-height:40px;padding:0 14px">إضافة</button></div>' : '') +
         '<div class="search-box" style="margin-bottom:10px"><input id="admMemSearch" class="inp" placeholder="بحث في الأعضاء..." value="' + esc(state.adminMemberQuery) + '"></div>' +
         '<div class="tg-list">' + (members.map((m) => {
           const isM_Owner = m.uid === r.ownerUid || m.role === 'owner';
@@ -2681,6 +2793,23 @@
             '<div class="item-body"><div class="item-title">' + esc(m.name || m.code) + ' ' + badge + '</div>' +
             '<div class="item-code">' + esc(m.code) + '</div></div>' + acts + '</div>';
         }).join('') || '<div style="padding:18px;text-align:center;color:var(--ink-2)">لا يوجد أعضاء مطابقون</div>') + '</div>';
+
+      const addBtn = $('#admAddMemBtn');
+      if (addBtn) addBtn.onclick = async () => {
+        const code = normCode(($('#admAddMemCode').value || '').trim());
+        if (!code || code.length < 4) { toast('أدخل رمز العضو الصحيح'); return; }
+        let target = { uid: '', code, name: code, photo: null };
+        if (isSignedInCloud()) {
+          const found = await resolveCodeDirectory(code);
+          if (!found || !found.uid) { toast('لم يتم العثور على حساب بهذا الرمز'); return; }
+          target = { uid: found.uid, code: normCode(found.code || code), name: found.name || code, photo: found.photo || null };
+        }
+        if ((r.memberUids || []).includes(target.uid)) { toast('هذا العضو موجود بالفعل في المجتمع'); return; }
+        const memberUids = Array.from(new Set((r.memberUids || []).concat(target.uid)));
+        const memberList = (r.memberList || []).filter((x) => x.uid !== target.uid).concat({ ...target, role: 'member' });
+        await updateCommunityDoc(r.code, { memberUids, memberList }, 'أضاف العضو ' + target.name);
+        toast('تمت إضافة ' + target.name);
+      };
 
       const srch = $('#admMemSearch');
       if (srch) srch.oninput = (e) => { state.adminMemberQuery = e.target.value; renderComAdmin(); const s2 = $('#admMemSearch'); if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); } };
@@ -3539,7 +3668,7 @@
     togglePrivacyKey, deleteSingleCommunity, deleteAllHistory, deleteAllContacts, deleteAllCommunities, deleteAllAccountData,
     toggleDark: () => { state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark'; applyPrefs(); scheduleCloudSave(); },
     togglePrefKey: (k) => { state.prefs[k] = state.prefs[k] === false ? true : false; applyPrefs(); scheduleCloudSave(); },
-    closeCtx, closeIosPicker, openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,
+    closeCtx, closeIosPicker, showVersionInfo, toggleMsgReaction, openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,
     // Test helpers (read-only / deterministic unit verification)
     _state: state,
     _normCode: normCode,
