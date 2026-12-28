@@ -2,103 +2,251 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
     function isCode(v) {
       return v is string && v.size() >= 4 && v.size() <= 24;
     }
+
     function isShortText(v, max) {
       return v is string && v.size() <= max;
     }
+
     function isTs(v) {
       return v is number && v > 0;
     }
 
-
-    // Private account data: each signed-in user can access only their own profile.
-    match /users/{uid} {
-      allow read, create, update, delete: if request.auth != null
-        && request.auth.uid == uid;
+    function isCommunityMember(roomCode) {
+      let c = get(/databases/$(database)/documents/communities/$(roomCode)).data;
+      return isSignedIn() && (
+        c.ownerUid == request.auth.uid ||
+        (c.modUids is list && request.auth.uid in c.modUids) ||
+        (c.memberUids is list && request.auth.uid in c.memberUids)
+      );
     }
 
-    // Presence: one document per personal code, only while the app is open.
-    match /presence/{code} {
-      allow read: if true;
-      allow create, update: if isCode(code)
+    function isCommunityMod(roomCode) {
+      let c = get(/databases/$(database)/documents/communities/$(roomCode)).data;
+      return isSignedIn() && (
+        c.ownerUid == request.auth.uid ||
+        (c.modUids is list && request.auth.uid in c.modUids)
+      );
+    }
+
+    function isCommunityMuted(roomCode) {
+      let c = get(/databases/$(database)/documents/communities/$(roomCode)).data;
+      return c.mutedUids is list && request.auth.uid in c.mutedUids;
+    }
+
+    function canSendInCommunity(roomCode) {
+      let c = get(/databases/$(database)/documents/communities/$(roomCode)).data;
+      let isMod = c.ownerUid == request.auth.uid || (c.modUids is list && request.auth.uid in c.modUids);
+      let isMuted = c.mutedUids is list && request.auth.uid in c.mutedUids;
+      let permsOk = !(c.permissions is map) || c.permissions.canSendMessages != false;
+      return isCommunityMember(roomCode) && (isMod || (!isMuted && permsOk));
+    }
+
+    function canPinInCommunity(c) {
+      return c.ownerUid == request.auth.uid
+        || (c.modUids is list && request.auth.uid in c.modUids)
+        || (c.memberUids is list
+            && request.auth.uid in c.memberUids
+            && !(c.mutedUids is list && request.auth.uid in c.mutedUids)
+            && c.permissions is map
+            && c.permissions.canPinMessages == true);
+    }
+
+    // 1. Private user profile & account data (strictly owner-only)
+    match /users/{uid} {
+      allow read, create, update, delete: if isOwner(uid);
+    }
+
+    // 2. Code directory: maps permanent account UID to active & rotated codes
+    // Allows contacts to resolve old/rotated codes without breaking connections
+    match /codeDirectory/{code} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && isCode(code)
         && request.resource.data.code == code
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.active is bool
+        && isShortText(request.resource.data.name, 80)
+        && isTs(request.resource.data.updatedAt)
+        && request.resource.data.keys().hasOnly([
+          'code', 'uid', 'name', 'photo', 'active', 'isAlias', 'redirectCode', 'updatedAt'
+        ]);
+      allow update: if isSignedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.code == code
+        && request.resource.data.active is bool
+        && isShortText(request.resource.data.name, 80)
+        && isTs(request.resource.data.updatedAt)
+        && request.resource.data.keys().hasOnly([
+          'code', 'uid', 'name', 'photo', 'active', 'isAlias', 'redirectCode', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // 3. Online presence per account code
+    match /presence/{code} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn()
+        && isCode(code)
+        && request.resource.data.code == code
+        && request.resource.data.uid == request.auth.uid
         && isShortText(request.resource.data.name, 80)
         && isShortText(request.resource.data.sessionId, 64)
         && request.resource.data.online is bool
         && isTs(request.resource.data.ts)
-        && request.resource.data.keys().hasOnly(['code', 'name', 'sessionId', 'online', 'ts']);
-      allow delete: if true;
+        && request.resource.data.keys().hasOnly([
+          'code', 'uid', 'name', 'sessionId', 'online', 'ts'
+        ]);
+      allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
     }
 
-    // Direct call signaling: offer, answer, status. No user data.
+    // 4. Shared communities & real-time messages
+    match /communities/{roomCode} {
+      // Members can read; signed-in users can look up a community by exact code to join
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        request.auth.uid in resource.data.memberUids
+      );
+
+      allow create: if isSignedIn()
+        && isCode(roomCode)
+        && request.resource.data.code == roomCode
+        && request.resource.data.ownerUid == request.auth.uid
+        && isShortText(request.resource.data.name, 80)
+        && (!('description' in request.resource.data) || isShortText(request.resource.data.description, 400))
+        && request.resource.data.type in ['text', 'video', 'both']
+        && request.resource.data.approve is bool
+        && (!('slowModeSec' in request.resource.data) || request.resource.data.slowModeSec in [0, 10, 30, 60, 300])
+        && (!('permissions' in request.resource.data) || request.resource.data.permissions is map)
+        && request.resource.data.memberUids is list
+        && request.auth.uid in request.resource.data.memberUids
+        && isTs(request.resource.data.createdAt)
+        && isTs(request.resource.data.updatedAt);
+
+      allow update: if isSignedIn() && (
+        // Owner or moderator can update settings, assets, permissions, members, bans, mutes, pins, audit log
+        ((resource.data.ownerUid == request.auth.uid ||
+          (resource.data.modUids is list && request.auth.uid in resource.data.modUids))
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && (!('description' in request.resource.data) || isShortText(request.resource.data.description, 400))
+          && (!('slowModeSec' in request.resource.data) || request.resource.data.slowModeSec in [0, 10, 30, 60, 300]))
+        ||
+        // Member with canPinMessages permission can update pinnedMsg & recentActions
+        (canPinInCommunity(resource.data)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.code == resource.data.code
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['pinnedMsg', 'recentActions', 'updatedAt']))
+        ||
+        // Non-banned user can join an open community (adding ONLY themselves)
+        (resource.data.approve == false
+          && !(request.auth.uid in resource.data.bannedUids)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.code == resource.data.code
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['memberUids', 'memberList', 'updatedAt']))
+        ||
+        // Non-banned user can request to join an approval-required community
+        (resource.data.approve == true
+          && !(request.auth.uid in resource.data.bannedUids)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.code == resource.data.code
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['pendingUids', 'pendingList', 'updatedAt']))
+      );
+
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+      // Community messages: member-only read, permission/mute-checked create, sender/mod delete
+      match /messages/{msgId} {
+        allow read: if isCommunityMember(roomCode);
+        allow create: if canSendInCommunity(roomCode)
+          && request.resource.data.senderUid == request.auth.uid
+          && isShortText(request.resource.data.text, 4000)
+          && isShortText(request.resource.data.senderName, 80)
+          && isCode(request.resource.data.senderCode)
+          && isTs(request.resource.data.createdAt)
+          && (!('replyTo' in request.resource.data) || request.resource.data.replyTo == null || request.resource.data.replyTo is map)
+          && request.resource.data.keys().hasOnly([
+            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'createdAt'
+          ]);
+        allow update: if false;
+        allow delete: if isSignedIn() && (
+          resource.data.senderUid == request.auth.uid ||
+          isCommunityMod(roomCode)
+        );
+      }
+    }
+
+    // 5. Direct WebRTC call signaling (restricted to caller & callee)
     match /calls/{callId} {
-      allow read: if true;
-      allow create: if isCode(request.resource.data.callerCode)
+      allow read: if isSignedIn() && (
+        resource.data.callerUid == request.auth.uid ||
+        resource.data.calleeUid == request.auth.uid
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.callerUid == request.auth.uid
+        && isCode(request.resource.data.callerCode)
         && isCode(request.resource.data.calleeCode)
         && isShortText(request.resource.data.callerName, 80)
         && request.resource.data.video is bool
         && request.resource.data.status == 'ringing'
         && request.resource.data.offer.type == 'offer'
         && isShortText(request.resource.data.offer.sdp, 30000)
-        && isTs(request.resource.data.ts)
-        && request.resource.data.keys().hasOnly(
-          ['callerCode', 'calleeCode', 'callerName', 'video', 'status', 'offer', 'ts']);
-      allow update: if isCode(resource.data.callerCode)
-        && isCode(resource.data.calleeCode)
+        && isTs(request.resource.data.ts);
+      allow update: if isSignedIn()
+        && (resource.data.callerUid == request.auth.uid ||
+            resource.data.calleeUid == request.auth.uid)
         && request.resource.data.callerCode == resource.data.callerCode
         && request.resource.data.calleeCode == resource.data.calleeCode
-        && request.resource.data.status in ['ringing', 'accepted', 'rejected', 'ended']
-        && (!('answer' in request.resource.data)
-            || (request.resource.data.answer.type == 'answer'
-                && isShortText(request.resource.data.answer.sdp, 30000)))
-        && request.resource.data.keys().hasOnly(
-          ['callerCode', 'calleeCode', 'callerName', 'video', 'status', 'offer', 'answer', 'ts']);
-      allow delete: if true;
+        && request.resource.data.status in ['ringing', 'accepted', 'rejected', 'ended', 'missed'];
+      allow delete: if isSignedIn() && (
+        resource.data.callerUid == request.auth.uid ||
+        resource.data.calleeUid == request.auth.uid
+      );
 
       match /candidates/{candidateId} {
-        allow read: if true;
-        allow create: if isCode(request.resource.data.from)
+        allow read: if isSignedIn();
+        allow create: if isSignedIn()
+          && isCode(request.resource.data.from)
           && request.resource.data.candidate is map
-          && isTs(request.resource.data.ts)
-          && request.resource.data.keys().hasOnly(['from', 'candidate', 'ts']);
+          && isTs(request.resource.data.ts);
         allow update: if false;
-        allow delete: if true;
+        allow delete: if isSignedIn();
       }
     }
 
-    // Community call signaling: members present in the call, addressed signals.
+    // 6. Community call signaling (members only)
     match /communityCalls/{roomCode} {
-      allow read: if true;
-      allow create, update: if isCode(roomCode)
-        && request.resource.data.keys().hasOnly(['ts'])
-        && isTs(request.resource.data.ts);
-      allow delete: if true;
+      allow read, create, update: if isCommunityMember(roomCode);
+      allow delete: if isCommunityMod(roomCode);
 
-      match /members/{code} {
-        allow read: if true;
-        allow create, update: if isCode(code)
-          && request.resource.data.code == code
-          && isShortText(request.resource.data.name, 80)
-          && isShortText(request.resource.data.sessionId, 64)
-          && isTs(request.resource.data.ts)
-          && request.resource.data.keys().hasOnly(['code', 'name', 'sessionId', 'ts']);
-        allow delete: if true;
+      match /members/{uid} {
+        allow read: if isCommunityMember(roomCode);
+        allow create, update, delete: if isCommunityMember(roomCode) && uid == request.auth.uid;
       }
 
       match /signals/{signalId} {
-        allow read: if true;
-        allow create: if isCode(request.resource.data.from)
-          && isCode(request.resource.data.to)
-          && request.resource.data.type in ['offer', 'answer', 'ice']
-          && (!('sdp' in request.resource.data) || isShortText(request.resource.data.sdp, 30000))
-          && (!('candidate' in request.resource.data) || request.resource.data.candidate is map)
-          && isTs(request.resource.data.ts)
-          && request.resource.data.keys().hasOnly(['from', 'to', 'type', 'sdp', 'candidate', 'ts']);
+        allow read, create, delete: if isCommunityMember(roomCode);
         allow update: if false;
-        allow delete: if true;
       }
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
