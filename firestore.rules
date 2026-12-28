@@ -1,0 +1,97 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isCode(v) {
+      return v is string && v.size() >= 4 && v.size() <= 24;
+    }
+    function isShortText(v, max) {
+      return v is string && v.size() <= max;
+    }
+    function isTs(v) {
+      return v is number && v > 0;
+    }
+
+    // Presence: one document per personal code, only while the app is open.
+    match /presence/{code} {
+      allow read: if true;
+      allow create, update: if isCode(code)
+        && request.resource.data.code == code
+        && isShortText(request.resource.data.name, 80)
+        && isShortText(request.resource.data.sessionId, 64)
+        && request.resource.data.online is bool
+        && isTs(request.resource.data.ts)
+        && request.resource.data.keys().hasOnly(['code', 'name', 'sessionId', 'online', 'ts']);
+      allow delete: if true;
+    }
+
+    // Direct call signaling: offer, answer, status. No user data.
+    match /calls/{callId} {
+      allow read: if true;
+      allow create: if isCode(request.resource.data.callerCode)
+        && isCode(request.resource.data.calleeCode)
+        && isShortText(request.resource.data.callerName, 80)
+        && request.resource.data.video is bool
+        && request.resource.data.status == 'ringing'
+        && request.resource.data.offer.type == 'offer'
+        && isShortText(request.resource.data.offer.sdp, 30000)
+        && isTs(request.resource.data.ts)
+        && request.resource.data.keys().hasOnly(
+          ['callerCode', 'calleeCode', 'callerName', 'video', 'status', 'offer', 'ts']);
+      allow update: if isCode(resource.data.callerCode)
+        && isCode(resource.data.calleeCode)
+        && request.resource.data.callerCode == resource.data.callerCode
+        && request.resource.data.calleeCode == resource.data.calleeCode
+        && request.resource.data.status in ['ringing', 'accepted', 'rejected', 'ended']
+        && (!('answer' in request.resource.data)
+            || (request.resource.data.answer.type == 'answer'
+                && isShortText(request.resource.data.answer.sdp, 30000)))
+        && request.resource.data.keys().hasOnly(
+          ['callerCode', 'calleeCode', 'callerName', 'video', 'status', 'offer', 'answer', 'ts']);
+      allow delete: if true;
+
+      match /candidates/{candidateId} {
+        allow read: if true;
+        allow create: if isCode(request.resource.data.from)
+          && request.resource.data.candidate is map
+          && isTs(request.resource.data.ts)
+          && request.resource.data.keys().hasOnly(['from', 'candidate', 'ts']);
+        allow update: if false;
+        allow delete: if true;
+      }
+    }
+
+    // Community call signaling: members present in the call, addressed signals.
+    match /communityCalls/{roomCode} {
+      allow read: if true;
+      allow create, update: if isCode(roomCode)
+        && request.resource.data.keys().hasOnly(['ts'])
+        && isTs(request.resource.data.ts);
+      allow delete: if true;
+
+      match /members/{code} {
+        allow read: if true;
+        allow create, update: if isCode(code)
+          && request.resource.data.code == code
+          && isShortText(request.resource.data.name, 80)
+          && isShortText(request.resource.data.sessionId, 64)
+          && isTs(request.resource.data.ts)
+          && request.resource.data.keys().hasOnly(['code', 'name', 'sessionId', 'ts']);
+        allow delete: if true;
+      }
+
+      match /signals/{signalId} {
+        allow read: if true;
+        allow create: if isCode(request.resource.data.from)
+          && isCode(request.resource.data.to)
+          && request.resource.data.type in ['offer', 'answer', 'ice']
+          && (!('sdp' in request.resource.data) || isShortText(request.resource.data.sdp, 30000))
+          && (!('candidate' in request.resource.data) || request.resource.data.candidate is map)
+          && isTs(request.resource.data.ts)
+          && request.resource.data.keys().hasOnly(['from', 'to', 'type', 'sdp', 'candidate', 'ts']);
+        allow update: if false;
+        allow delete: if true;
+      }
+    }
+  }
+}
