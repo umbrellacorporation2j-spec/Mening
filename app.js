@@ -138,6 +138,11 @@
       video: true,
       notif: true
     },
+    privacy: {
+      whoCanCall: 'everyone', // 'everyone' | 'contacts' | 'nobody'
+      whoCanAdd: 'everyone',  // 'everyone' | 'nobody'
+      revokeOldCode: true
+    },
 
     currentScreen: 'home',
     contactFilter: 'all',
@@ -352,6 +357,7 @@
         communities: state.communities,
         history: state.history,
         blockedUsers: state.blockedUsers,
+        privacy: state.privacy,
         prefs: state.prefs,
         offlineMsgQueue: state.offlineMsgQueue,
         savedAt: Date.now()
@@ -492,6 +498,7 @@
       })),
       history: state.history.slice(0, 300),
       blockedUsers: Array.isArray(state.blockedUsers) ? state.blockedUsers.slice(0, 300) : [],
+      privacy: state.privacy,
       prefs: state.prefs,
       updatedAt: Date.now()
     };
@@ -594,6 +601,7 @@
     state.communities = [];
     state.history = [];
     state.blockedUsers = [];
+    state.privacy = { whoCanCall: 'everyone', whoCanAdd: 'everyone', revokeOldCode: true };
     state.offlineMsgQueue = [];
     state.roomMessages.clear();
     state.seenCalls.clear();
@@ -624,6 +632,7 @@
         state.communities = Array.isArray(cached.communities) ? cached.communities : [];
         state.history = normalizeHistory(cached.history);
         state.blockedUsers = Array.isArray(cached.blockedUsers) ? cached.blockedUsers : [];
+        if (cached.privacy) state.privacy = { ...state.privacy, ...cached.privacy };
         state.prefs = { ...state.prefs, ...(cached.prefs || {}) };
       } else {
         state.user = {
@@ -664,6 +673,7 @@
             if (Array.isArray(d.communities)) state.communities = d.communities;
             if (Array.isArray(d.history)) state.history = normalizeHistory(d.history);
             if (Array.isArray(d.blockedUsers)) state.blockedUsers = d.blockedUsers;
+            if (d.privacy && typeof d.privacy === 'object') state.privacy = { ...state.privacy, ...d.privacy };
             if (d.prefs && typeof d.prefs === 'object') state.prefs = { ...state.prefs, ...d.prefs };
           }
         } catch (err) {
@@ -730,8 +740,17 @@
     applyUserUI();
     scheduleCloudSave(true);
 
-    // Keep old code mapped in directory so old contacts never lose reachability!
-    await publishCodeDirectory(newCode, oldCode);
+    // Either completely revoke old code (default) or keep alias based on user privacy choice
+    if (state.privacy && state.privacy.revokeOldCode) {
+      if (isSignedInCloud() && oldCode) {
+        try { await state.fbDb.collection('codeDirectory').doc(oldCode).delete(); } catch (_) {}
+        try { await state.fbDb.collection('presence').doc(oldCode).delete(); } catch (_) {}
+      }
+      state.user.previousCodes = [];
+      await publishCodeDirectory(newCode, null);
+    } else {
+      await publishCodeDirectory(newCode, oldCode);
+    }
     syncPresenceAndIncoming();
     toast(isAuto ? 'تم التدوير التلقائي لرمزك: ' + newCode : 'تم تغيير رمزك إلى: ' + newCode);
     return newCode;
@@ -1084,7 +1103,7 @@
   function go(screenName) {
     const prev = state.currentScreen;
     state.currentScreen = screenName;
-    const isFull = ['room', 'com-admin', 'call', 'incoming'].includes(screenName);
+    const isFull = ['room', 'com-admin', 'call', 'incoming', 'sub-code', 'sub-privacy', 'sub-appearance', 'sub-manage'].includes(screenName);
     $$('.screen').forEach((s) => {
       if (s.id === 's-' + prev && prev !== screenName) {
         s.classList.remove('active');
@@ -1135,6 +1154,10 @@
     if ($('#setEmail')) $('#setEmail').textContent = u.email || '—';
     if ($('#setProvider')) $('#setProvider').textContent = u.provider === 'google' ? 'Google' : (u.provider === 'email' ? 'بريد إلكتروني' : 'زائر');
     if ($('#setCode')) $('#setCode').textContent = codeText;
+    if ($('#subCodeVal')) $('#subCodeVal').textContent = codeText;
+    if ($('#tgRevokeOld')) $('#tgRevokeOld').classList.toggle('on', !!(state.privacy && state.privacy.revokeOldCode));
+    if ($('#privWhoCall')) $('#privWhoCall').value = (state.privacy && state.privacy.whoCanCall) || 'everyone';
+    if ($('#privWhoAdd')) $('#privWhoAdd').value = (state.privacy && state.privacy.whoCanAdd) || 'everyone';
     const setAv = $('#setAv');
     if (setAv) setAv.innerHTML = u.photo ? '<img src="' + esc(u.photo) + '" alt="">' : esc(letter);
 
@@ -1557,6 +1580,94 @@
     } catch (_) {}
   }
 
+
+  /* ---------- Privacy Controls & Full Data Deletion ---------- */
+  function togglePrivacyKey(k) {
+    if (!state.privacy) state.privacy = { whoCanCall: 'everyone', whoCanAdd: 'everyone', revokeOldCode: true };
+    state.privacy[k] = !state.privacy[k];
+    scheduleCloudSave(true);
+    applyUserUI();
+    toast(state.privacy[k] ? 'تم التفعيل' : 'تم الإيقاف');
+  }
+
+  function deleteSingleCommunity(code) {
+    const nc = normCode(code);
+    const c = state.communities.find((x) => normCode(x.code) === nc);
+    if (!c) return;
+    const isOwner = c.ownerUid === state.user.uid;
+    askConfirm(
+      isOwner ? 'حذف المجتمع' : 'مغادرة المجتمع',
+      isOwner ? ('سيتم حذف مجتمع «' + c.name + '» نهائياً.') : ('هل تريد إزالة مجتمع «' + c.name + '» من قائمتك؟'),
+      async () => {
+        if (isOwner && isSignedInCloud()) {
+          try { await state.fbDb.collection('communities').doc(nc).delete(); } catch (_) {}
+        }
+        state.communities = state.communities.filter((x) => normCode(x.code) !== nc);
+        scheduleCloudSave(true);
+        renderCommunities();
+        toast(isOwner ? 'تم حذف المجتمع' : 'تمت مغادرة المجتمع');
+      },
+      isOwner ? 'حذف نهائي' : 'مغادرة'
+    );
+  }
+
+  function deleteAllHistory() {
+    askConfirm('حذف سجل المكالمات', 'سيتم حذف جميع المكالمات المسجلة نهائياً.', () => {
+      state.history = [];
+      scheduleCloudSave(true);
+      renderHistory();
+      toast('تم حذف سجل المكالمات');
+    }, 'حذف الكل');
+  }
+
+  function deleteAllContacts() {
+    askConfirm('حذف جميع جهات الاتصال', 'سيتم مسح جميع جهات الاتصال المحفوظة نهائياً.', () => {
+      state.contacts = [];
+      scheduleCloudSave(true);
+      renderContacts();
+      toast('تم حذف جميع جهات الاتصال');
+    }, 'حذف الكل');
+  }
+
+  function deleteAllCommunities() {
+    askConfirm('حذف جميع المجتمعات', 'سيتم مسح قائمة المجتمعات من حسابك وحذف ما تملكه.', async () => {
+      if (isSignedInCloud()) {
+        for (const c of state.communities) {
+          if (c.ownerUid === state.user.uid) {
+            try { await state.fbDb.collection('communities').doc(normCode(c.code)).delete(); } catch (_) {}
+          }
+        }
+      }
+      state.communities = [];
+      scheduleCloudSave(true);
+      renderCommunities();
+      toast('تم حذف ومغادرة جميع المجتمعات');
+    }, 'حذف الكل');
+  }
+
+  function deleteAllAccountData() {
+    askConfirm('مسح جميع بيانات الحساب', 'سيتم مسح جهات الاتصال وسجل المكالمات والمجتمعات والرمز القديم نهائياً.', async () => {
+      const uid = state.user.uid;
+      const oldCode = normCode(state.user.code);
+      if (isSignedInCloud() && oldCode) {
+        try { await state.fbDb.collection('codeDirectory').doc(oldCode).delete(); } catch (_) {}
+        try { await state.fbDb.collection('presence').doc(oldCode).delete(); } catch (_) {}
+      }
+      state.contacts = [];
+      state.communities = [];
+      state.history = [];
+      state.blockedUsers = [];
+      state.user.previousCodes = [];
+      scheduleCloudSave(true);
+      if (uid) { try { localStorage.removeItem(storageKey(uid)); } catch (_) {} }
+      renderContacts();
+      renderHistory();
+      renderCommunities();
+      updateBlockedUI();
+      toast('تم مسح جميع بيانات الحساب بنجاح');
+    }, 'مسح نهائي');
+  }
+
   /* ---------- Call History ---------- */
   function recordCallHistory(entry) {
     const item = {
@@ -1970,12 +2081,15 @@
         '</div>' +
         '<div class="item-actions">' +
           '<button type="button" class="act-ic-btn" data-copyroom="' + esc(c.code) + '" title="نسخ الرمز">' + IC.copy + '</button>' +
+          '<button type="button" class="act-ic-btn del" data-delroom="' + esc(c.code) + '" title="حذف أو مغادرة">' + IC.trash + '</button>' +
         '</div></div>';
     }).join('') + '</div>';
 
     box.onclick = (e) => {
       const cp = e.target.closest('[data-copyroom]');
       if (cp) { e.stopPropagation(); copyText(cp.dataset.copyroom, 'تم نسخ رمز المجتمع'); return; }
+      const dl = e.target.closest('[data-delroom]');
+      if (dl) { e.stopPropagation(); deleteSingleCommunity(dl.dataset.delroom); return; }
       const card = e.target.closest('[data-openroom]');
       if (card) openRoom(card.dataset.openroom);
     };
@@ -2882,6 +2996,15 @@
       try { call.close('rejected'); } catch (_) {}
       return;
     }
+    const who = (state.privacy && state.privacy.whoCanCall) || 'everyone';
+    if (who === 'nobody') {
+      try { call.close('rejected'); } catch (_) {}
+      return;
+    }
+    if (who === 'contacts' && !isContactSaved(call.remoteCode, call.remoteUid)) {
+      try { call.close('rejected'); } catch (_) {}
+      return;
+    }
     state.pendingCall = call;
     acquireWakeLock();
     state.prevScreenBeforeCall = state.currentScreen;
@@ -3298,6 +3421,11 @@
       });
     }
 
+    const pCall = $('#privWhoCall');
+    if (pCall) pCall.addEventListener('change', (e) => { state.privacy.whoCanCall = e.target.value; scheduleCloudSave(true); toast('تم تحديث خصوصية الاتصال'); });
+    const pAdd = $('#privWhoAdd');
+    if (pAdd) pAdd.addEventListener('change', (e) => { state.privacy.whoCanAdd = e.target.value; scheduleCloudSave(true); toast('تم تحديث خصوصية الإضافة'); });
+
     // Quality options
     $$('.qo').forEach((q) => {
       q.addEventListener('click', () => {
@@ -3408,6 +3536,7 @@
     _canUserPinInRoom: canUserPinInRoom,
     _normCommunity: normCommunity,
     toggleCommunityCall, leaveCommunityCall,
+    togglePrivacyKey, deleteSingleCommunity, deleteAllHistory, deleteAllContacts, deleteAllCommunities, deleteAllAccountData,
     toggleDark: () => { state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark'; applyPrefs(); scheduleCloudSave(); },
     togglePrefKey: (k) => { state.prefs[k] = state.prefs[k] === false ? true : false; applyPrefs(); scheduleCloudSave(); },
     closeCtx, closeIosPicker, openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,

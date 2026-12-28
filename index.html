@@ -305,12 +305,11 @@
     </div>
   </div>
 
-  <!-- SETTINGS SCREEN -->
+  <!-- SETTINGS SCREEN (Clean iOS Root Menu) -->
   <div class="screen" id="s-settings">
     <div class="top-bar"><h1>الإعدادات</h1></div>
 
     <div class="sg">
-      <h3>الحساب والهوية الدائمة</h3>
       <div class="si-group">
         <div class="si" onclick="MENING.openProfile()">
           <div class="l">
@@ -320,109 +319,55 @@
               <div class="vl" id="setEmail">—</div>
             </div>
           </div>
-          <span class="vl" id="setProvider">Google</span>
+          <span class="si-sub-val"><span id="setProvider">Google</span><span class="ios-chev"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span></span>
         </div>
-        <div class="si" onclick="MENING.openEditCode()">
+      </div>
+    </div>
+
+    <div class="sg">
+      <div class="si-group">
+        <div class="si" onclick="MENING.go('sub-code')">
           <div class="l">
             <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 11-7.778 7.778 5.5 5.5 0 017.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></div>
             <div>
-              <div class="lb">رمزي الشخصي</div>
-              <div class="vl">اضغط للتخصيص اليدوي</div>
+              <div class="lb">تغيير الرمز والتدوير</div>
+              <div class="vl">إلغاء الرمز السابق أو جدولته</div>
             </div>
           </div>
-          <span class="code-vl" id="setCode">—</span>
+          <span class="si-sub-val"><span class="code-vl" id="setCode">—</span><span class="ios-chev"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span></span>
         </div>
-      </div>
-    </div>
 
-    <div class="sg">
-      <h3>نظام تدوير رمز المستخدم</h3>
-      <div class="si-group">
-        <div class="rot-options">
-          <div class="rot-opt on" data-rot="locked">
-            <div class="rot-radio"></div>
+        <div class="si" onclick="MENING.go('sub-privacy')">
+          <div class="l">
+            <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
             <div>
-              <div class="rt">تثبيت الرمز (الافتراضي)</div>
-              <div class="rd">يبقى رمزك ثابتًا دائمًا ولا يتغير عند إعادة التشغيل أو الدخول من جهاز آخر.</div>
+              <div class="lb">الخصوصية والأمان</div>
+              <div class="vl">من يتصل بك ويضيفك والحظر</div>
             </div>
           </div>
-          <div class="rot-opt" data-rot="manual">
-            <div class="rot-radio"></div>
-            <div>
-              <div class="rt">تغيير يدوي عند الطلب</div>
-              <div class="rd">يتغير رمزك فقط عندما تضغط على زر التغيير بالأسفل، مع بقاء جهات اتصالك متصلة بك.</div>
-            </div>
-          </div>
-          <div class="rot-opt" data-rot="auto">
-            <div class="rot-radio"></div>
-            <div>
-              <div class="rt">تدوير تلقائي دوري</div>
-              <div class="rd">يتم تجديد الرمز تلقائيًا كل فترة محددة مع تحويل الرمز القديم لحسابك تلقائيًا.</div>
-            </div>
-          </div>
+          <span class="si-sub-val"><span id="blockedCountLbl">0</span><span class="ios-chev"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span></span>
         </div>
-        <div class="si" id="autoRotWrap" style="display:none">
-          <div class="lb">مدة التدوير التلقائي</div>
-          <select class="input-field" id="autoRotHours" style="width:auto;min-height:38px;padding:4px 10px">
-            <option value="24">كل 24 ساعة</option>
-            <option value="168">كل 7 أيام</option>
-            <option value="720">كل 30 يومًا</option>
-          </select>
-        </div>
-        <div style="padding:10px 14px 14px;border-top:1px solid var(--outline)">
-          <div id="prevCodesInfo" style="font-size:11.5px;color:var(--ink-2);margin-bottom:10px"></div>
-          <button type="button" class="btn-secondary btn-full" onclick="MENING.requestManualCodeRotation()">تغيير الرمز الآن (مع حفظ جهات الاتصال)</button>
-        </div>
-      </div>
-    </div>
 
-    <div class="sg">
-      <h3>المظهر وجودة الاتصال</h3>
-      <div class="si-group">
-        <div class="si" onclick="MENING.toggleDark()">
+        <div class="si" onclick="MENING.go('sub-appearance')">
           <div class="l">
             <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></div>
-            <div class="lb">الوضع الداكن</div>
-          </div>
-          <div class="tg" id="tgDark"></div>
-        </div>
-        <div class="si" onclick="MENING.togglePrefKey('video')">
-          <div class="l">
-            <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></div>
-            <div class="lb">مكالمات الفيديو</div>
-          </div>
-          <div class="tg on" id="tgVideo"></div>
-        </div>
-        <div class="si" onclick="MENING.togglePrefKey('notif')">
-          <div class="l">
-            <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg></div>
-            <div class="lb">الإشعارات</div>
-          </div>
-          <div class="tg on" id="tgNotif"></div>
-        </div>
-        <div style="padding:12px 15px;border-top:1px solid var(--outline)">
-          <div style="font-size:13.5px;font-weight:700">جودة الفيديو القصوى</div>
-          <div class="qops">
-            <div class="qo" data-q="360p">360p<span>اقتصادي</span></div>
-            <div class="qo on" data-q="720p">720p<span>متوازن</span></div>
-            <div class="qo" data-q="1080p">1080p<span>عالي</span></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="sg">
-      <h3>الخصوصية والحظر</h3>
-      <div class="si-group">
-        <div class="si" onclick="MENING.openBlockedModal()">
-          <div class="l">
-            <div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M4.93 4.93l14.14 14.14"/></svg></div>
             <div>
-              <div class="lb">المستخدمون المحظورون</div>
-              <div class="vl">إدارة قائمة الحظر وإلغائه</div>
+              <div class="lb">المظهر وجودة الاتصال</div>
+              <div class="vl">الوضع الداكن والفيديو والإشعارات</div>
             </div>
           </div>
-          <span class="vl" id="blockedCountLbl">0</span>
+          <span class="ios-chev"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
+        </div>
+
+        <div class="si" onclick="MENING.go('sub-manage')">
+          <div class="l">
+            <div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg></div>
+            <div>
+              <div class="lb">إدارة البيانات والحذف</div>
+              <div class="vl">حذف السجل والجهات والمجتمعات</div>
+            </div>
+          </div>
+          <span class="ios-chev"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
         </div>
       </div>
     </div>
@@ -433,6 +378,201 @@
           <div class="l">
             <div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg></div>
             <div class="lb" style="color:var(--danger)">تسجيل الخروج</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUB-PAGE 1: CODE CHANGE & ROTATION -->
+  <div class="screen fullscreen" id="s-sub-code">
+    <div class="com-admin-shell">
+      <div class="room-hdr">
+        <button type="button" class="icon-btn" onclick="MENING.go('settings')"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+        <div class="info"><div class="rn">تغيير الرمز والتدوير</div><div class="rm">تحكم كامل بهوية الاتصال الخاصة بك</div></div>
+      </div>
+      <div class="sub-scroll">
+        <div class="code-hero-sub">
+          <div class="lbl">رمزك النشط حالياً</div>
+          <div class="val" id="subCodeVal">—</div>
+          <div class="acts">
+            <button type="button" onclick="MENING.copyMyCode()"><svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg> نسخ</button>
+            <button type="button" onclick="MENING.openEditCode()"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> تخصيص</button>
+          </div>
+        </div>
+
+        <div class="sg">
+          <h3>أمان الرمز السابق</h3>
+          <div class="si-group">
+            <div class="si" onclick="MENING.togglePrivacyKey('revokeOldCode')">
+              <div class="l">
+                <div class="lb">إلغاء الرمز السابق بالكامل</div>
+              </div>
+              <div class="tg on" id="tgRevokeOld"></div>
+            </div>
+            <div style="padding:0 14px 12px;font-size:12px;color:var(--ink-2);line-height:1.5">
+              عند التفعيل يُحذف رمزك القديم نهائياً من الدليل ولن يتمكن أحد من الاتصال بك أو إضافتك عبره بعد التغيير.
+            </div>
+          </div>
+        </div>
+
+        <div class="sg">
+          <h3>نظام التدوير</h3>
+          <div class="si-group">
+            <div class="rot-options">
+              <div class="rot-opt on" data-rot="locked">
+                <div class="rot-radio"></div>
+                <div><div class="rt">تثبيت الرمز (الافتراضي)</div><div class="rd">يبقى ثابتاً دائماً ولا يتغير تلقائياً.</div></div>
+              </div>
+              <div class="rot-opt" data-rot="manual">
+                <div class="rot-radio"></div>
+                <div><div class="rt">تغيير يدوي عند الطلب</div><div class="rd">يتغير فقط عند الضغط على زر التغيير.</div></div>
+              </div>
+              <div class="rot-opt" data-rot="auto">
+                <div class="rot-radio"></div>
+                <div><div class="rt">تدوير تلقائي دوري</div><div class="rd">يتجدد رمزك تلقائياً كل مدة تختارها.</div></div>
+              </div>
+            </div>
+            <div class="si" id="autoRotWrap" style="display:none">
+              <div class="lb">مدة التدوير التلقائي</div>
+              <select class="input-field" id="autoRotHours" style="width:auto;min-height:38px;padding:4px 10px">
+                <option value="24">كل 24 ساعة</option>
+                <option value="168">كل 7 أيام</option>
+                <option value="720">كل 30 يومًا</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="prevCodesInfo" style="font-size:11.5px;color:var(--ink-2);margin:0 4px 10px"></div>
+        <button type="button" class="btn-primary btn-full" onclick="MENING.requestManualCodeRotation()">تغيير الرمز الآن</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUB-PAGE 2: PRIVACY & SECURITY -->
+  <div class="screen fullscreen" id="s-sub-privacy">
+    <div class="com-admin-shell">
+      <div class="room-hdr">
+        <button type="button" class="icon-btn" onclick="MENING.go('settings')"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+        <div class="info"><div class="rn">الخصوصية والأمان</div><div class="rm">تحكم في من يمكنه الوصول إليك</div></div>
+      </div>
+      <div class="sub-scroll">
+        <div class="sg">
+          <h3>الاتصالات والبحث</h3>
+          <div class="si-group">
+            <div class="si field" style="margin:0;border:0">
+              <label class="lb" style="margin:0">من يمكنه الاتصال بي؟</label>
+              <select class="input-field" id="privWhoCall" style="width:auto;min-height:38px;padding:4px 10px">
+                <option value="everyone">الجميع</option>
+                <option value="contacts">جهات الاتصال فقط</option>
+                <option value="nobody">لا أحد (وضع عدم الإزعاج)</option>
+              </select>
+            </div>
+            <div class="si field" style="margin:0;border-top:1px solid var(--outline)">
+              <label class="lb" style="margin:0">من يمكنه إضافتي برمزي؟</label>
+              <select class="input-field" id="privWhoAdd" style="width:auto;min-height:38px;padding:4px 10px">
+                <option value="everyone">الجميع</option>
+                <option value="nobody">إيقاف الإضافات الجديدة</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="sg">
+          <h3>الحظر</h3>
+          <div class="si-group">
+            <div class="si" onclick="MENING.openBlockedModal()">
+              <div class="l">
+                <div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M4.93 4.93l14.14 14.14"/></svg></div>
+                <div><div class="lb">المستخدمون المحظورون</div><div class="vl">رفض تلقائي لمكالمات المحظورين</div></div>
+              </div>
+              <span class="ios-chev"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUB-PAGE 3: APPEARANCE & CALL QUALITY -->
+  <div class="screen fullscreen" id="s-sub-appearance">
+    <div class="com-admin-shell">
+      <div class="room-hdr">
+        <button type="button" class="icon-btn" onclick="MENING.go('settings')"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+        <div class="info"><div class="rn">المظهر وجودة الاتصال</div><div class="rm">تخصيص الواجهة والصوت والفيديو</div></div>
+      </div>
+      <div class="sub-scroll">
+        <div class="sg">
+          <div class="si-group">
+            <div class="si" onclick="MENING.toggleDark()">
+              <div class="l">
+                <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></div>
+                <div class="lb">الوضع الداكن</div>
+              </div>
+              <div class="tg" id="tgDark"></div>
+            </div>
+            <div class="si" onclick="MENING.togglePrefKey('video')">
+              <div class="l">
+                <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></div>
+                <div class="lb">مكالمات الفيديو</div>
+              </div>
+              <div class="tg on" id="tgVideo"></div>
+            </div>
+            <div class="si" onclick="MENING.togglePrefKey('notif')">
+              <div class="l">
+                <div class="ii"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg></div>
+                <div class="lb">إشعارات المكالمات</div>
+              </div>
+              <div class="tg on" id="tgNotif"></div>
+            </div>
+            <div style="padding:12px 15px;border-top:1px solid var(--outline)">
+              <div style="font-size:13.5px;font-weight:700">جودة الفيديو القصوى</div>
+              <div class="qops">
+                <div class="qo" data-q="360p">360p<span>اقتصادي</span></div>
+                <div class="qo on" data-q="720p">720p<span>متوازن</span></div>
+                <div class="qo" data-q="1080p">1080p<span>عالي</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUB-PAGE 4: DATA MANAGEMENT & BULK DELETION -->
+  <div class="screen fullscreen" id="s-sub-manage">
+    <div class="com-admin-shell">
+      <div class="room-hdr">
+        <button type="button" class="icon-btn" onclick="MENING.go('settings')"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+        <div class="info"><div class="rn">إدارة البيانات والحذف</div><div class="rm">تحكم كامل في حذف بياناتك</div></div>
+      </div>
+      <div class="sub-scroll">
+        <div class="sg">
+          <h3>التنظيف السريع</h3>
+          <div class="si-group">
+            <div class="si" onclick="MENING.deleteAllHistory()">
+              <div class="l"><div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6"/></svg></div>
+              <div><div class="lb">حذف سجل المكالمات بالكامل</div><div class="vl">يمسح كل المكالمات الواردة والصادرة</div></div></div>
+            </div>
+            <div class="si" onclick="MENING.deleteAllContacts()">
+              <div class="l"><div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></div>
+              <div><div class="lb">حذف جميع جهات الاتصال</div><div class="vl">لا يمكن التراجع عن الحذف</div></div></div>
+            </div>
+            <div class="si" onclick="MENING.deleteAllCommunities()">
+              <div class="l"><div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></div>
+              <div><div class="lb">حذف ومغادرة جميع المجتمعات</div><div class="vl">يزيل قائمة المجتمعات من حسابك</div></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sg">
+          <h3 style="color:var(--danger)">منطقة الخطر</h3>
+          <div class="danger-zone-card">
+            <div class="si" onclick="MENING.deleteAllAccountData()">
+              <div class="l"><div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg></div>
+              <div><div class="lb" style="color:var(--danger)">مسح جميع بيانات الحساب</div><div class="vl">يحذف السجل والجهات والمجتمعات والرمز القديم</div></div></div>
+            </div>
           </div>
         </div>
       </div>
