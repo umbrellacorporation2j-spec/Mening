@@ -12,6 +12,13 @@ service cloud.firestore {
       return v is number && v > 0;
     }
 
+
+    // Private account data: each signed-in user can access only their own profile.
+    match /users/{uid} {
+      allow read, create, update, delete: if request.auth != null
+        && request.auth.uid == uid;
+    }
+
     // Presence: one document per personal code, only while the app is open.
     match /presence/{code} {
       allow read: if true;

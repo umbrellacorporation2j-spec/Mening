@@ -3948,5 +3948,173 @@ window.__fsTest={init:fsInit,open:function(){return M.fs.open},
 if(document.querySelector('#login').classList.contains('hide'))fsInit();
 })();
 </script>
+
+<script>
+/* Mening stability + account sync patch */
+(function(){
+'use strict';
+var cloudTimer=null, syncing=false, applyingUid=null, lastCloudUid=null;
+function safeNorm(v){return (typeof normCode==='function'?normCode(v):String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,''))}
+function localSave(){
+  try{
+    localStorage.setItem('mening_user',JSON.stringify(user));
+    localStorage.setItem('mening_contacts',JSON.stringify(contacts||[]));
+    localStorage.setItem('mening_communities',JSON.stringify(communities||[]));
+    localStorage.setItem('mening_history',JSON.stringify(callHistory||[]));
+  }catch(e){}
+}
+function accountDoc(){
+  try{
+    if(!M.fbAuth||!M.fbAuth.currentUser||typeof firebase==='undefined'||!firebase.firestore)return null;
+    return firebase.firestore().collection('users').doc(M.fbAuth.currentUser.uid);
+  }catch(e){return null}
+}
+function cloudPayload(){
+  return {
+    uid:user.uid||'',
+    code:user.code||'',
+    name:user.name||'مستخدم',
+    username:user.user||'',
+    email:user.email||'',
+    provider:user.provider||'guest',
+    photo:user.photo||null,
+    contacts:(contacts||[]).slice(0,500),
+    communities:(communities||[]).slice(0,200),
+    history:(callHistory||[]).slice(0,300),
+    updatedAt:Date.now()
+  };
+}
+function scheduleCloudSave(){
+  if(syncing||!M.fbAuth||!M.fbAuth.currentUser)return;
+  clearTimeout(cloudTimer);
+  cloudTimer=setTimeout(function(){
+    var ref=accountDoc();if(!ref)return;
+    ref.set(cloudPayload(),{merge:true}).catch(function(e){
+      console.warn('Mening cloud save failed',e);
+      if(typeof toast==='function')toast('تعذر مزامنة البيانات؛ ستبقى محفوظة على الجهاز');
+    });
+  },350);
+}
+var oldSaveCloud=window.saveCloud;
+window.saveCloud=function(){
+  if(typeof oldSaveCloud==='function')oldSaveCloud();
+  else localSave();
+  scheduleCloudSave();
+};
+async function loadAccountCloud(fu){
+  if(!fu||!fu.uid)return;
+  if(applyingUid===fu.uid)return;
+  applyingUid=fu.uid;syncing=true;
+  try{
+    var auth=fbInit();
+    var db=(typeof firebase!=='undefined'&&firebase.firestore)?firebase.firestore():null;
+    var ref=db?db.collection('users').doc(fu.uid):null;
+    var snap=ref?await ref.get():null;
+    var d=snap&&snap.exists?(snap.data()||{}):null;
+    user.uid=fu.uid;
+    user.provider=((fu.providerData||[]).some(function(p){return (p.providerId||'').indexOf('google')>=0}))?'google':'email';
+    user.name=fu.displayName||'مستخدم';
+    user.email=fu.email||'';
+    user.user=fu.email||fu.uid;
+    if(fu.photoURL)user.photo=fu.photoURL;
+    if(d){
+      if(d.code)user.code=d.code;
+      if(d.name)user.name=d.name;
+      if(d.username)user.user=d.username;
+      if(d.photo)user.photo=d.photo;
+      contacts=Array.isArray(d.contacts)?d.contacts:[];
+      communities=Array.isArray(d.communities)?d.communities:[];
+      callHistory=Array.isArray(d.history)?d.history:[];
+    }else{
+      user.code=genCode();
+      if(ref)await ref.set(cloudPayload(),{merge:true});
+    }
+    if(!user.code)user.code=genCode();
+    localSave();
+    lastCloudUid=fu.uid;
+    if(typeof applyUserUI==='function')applyUserUI();
+    if(typeof renderAccount==='function')renderAccount();
+    if(typeof renderContacts==='function')renderContacts();
+    if(typeof renderRecent==='function')renderRecent();
+    if(typeof renderCommunities==='function')renderCommunities();
+  }catch(e){
+    console.warn('Mening cloud load failed',e);
+    user.uid=fu.uid;
+    if(!user.code)user.code=genCode();
+    localSave();
+    if(typeof toast==='function')toast('تعذر تحميل النسخة السحابية؛ تم فتح البيانات المحلية');
+  }finally{
+    syncing=false;applyingUid=null;
+  }
+}
+var oldApplyFirebaseUser=window.applyFirebaseUser;
+window.applyFirebaseUser=async function(fu){
+  if(!fu||applyingUid===fu.uid)return;
+  await loadAccountCloud(fu);
+  if(typeof applyUserUI==='function')applyUserUI();
+  if(typeof renderAccount==='function')renderAccount();
+  if(typeof enterApp==='function')enterApp();
+  if(typeof M!=='undefined'&&M.fs&&typeof fsInit==='function')fsInit();
+};
+window.saveContact=function(){
+  var name=document.querySelector('#acName').value.trim();
+  var code=document.querySelector('#acCode').value.trim().toUpperCase();
+  if(!name){markErr('#acName');toast('أدخل الاسم');return}
+  if(safeNorm(code).length<4){markErr('#acCode');toast('أدخل رمز الشخص');return}
+  var existing=(contacts||[]).find(function(c){return safeNorm(c.code)===safeNorm(code)});
+  if(existing){toast('جهة الاتصال موجودة بالفعل');renderContacts();renderRecent();return}
+  contacts.unshift({id:Date.now()+Math.floor(Math.random()*1000),name:name,code:code,letter:name[0],photo:(M.pendingPhoto&&M.pendingPhoto.ac)||null,fav:false,calls:0,lastCall:null,created:Date.now()});
+  saveCloud();
+  if(typeof closeModal==='function')closeModal('addContactModal');
+  renderContacts();renderRecent();
+  toast('تمت إضافة '+name);
+};
+window.renderRecent=function(){
+  var box=document.querySelector('#recentCalls');if(!box)return;
+  var recent=(callHistory||[]).slice().sort(function(a,b){return (b.at||0)-(a.at||0)}).slice(0,12);
+  if(!recent.length){box.innerHTML='<div class="empty glass"><p>لا توجد مكالمات بعد</p></div>';return}
+  box.innerHTML=recent.map(function(h){
+    var code=String(h.code||''),name=String(h.name||code||'مكالمة'),letter=String(h.letter||name.charAt(0)||'?');
+    var c=(contacts||[]).find(function(x){return safeNorm(x.code)===safeNorm(code)});
+    var escName=esc(name),escCode=esc(code),escLetter=esc(letter);
+    return '<div class="ct glass"><div class="cta">'+(c?avatarHtml(c):escLetter)+'</div>'+
+      '<div class="cti"><div class="n">'+escName+'</div><div class="c">'+escCode+'</div>'+
+      '<div class="meta">'+fmtDate(h.at||Date.now())+' · '+(h.video?'مكالمة فيديو':'مكالمة صوتية')+'</div></div>'+
+      '<div class="ct-actions">'+
+      (c?'<button class="cte" onclick="openEditContact('+Number(c.id)+')" title="تعديل جهة الاتصال">'+ICONS.edit+'</button>':
+      '<button class="cte" onclick="openAddContact(\''+esc(code)+'\')" title="إضافة جهة الاتصال">'+ICONS.plus+'</button>')+
+      '<button class="ctb" onclick="startCall(decodeURIComponent(\''+encodeURIComponent(name)+'\'),decodeURIComponent(\''+encodeURIComponent(code)+'\'),decodeURIComponent(\''+encodeURIComponent(letter)+'\'),false)" title="اتصال صوتي">'+ICONS.phone+'</button>'+
+      '<button class="ctb ctv" onclick="startCall(decodeURIComponent(\''+encodeURIComponent(name)+'\'),decodeURIComponent(\''+encodeURIComponent(code)+'\'),decodeURIComponent(\''+encodeURIComponent(letter)+'\'),true)" title="اتصال فيديو">'+ICONS.video+'</button>'+
+      '</div></div>';
+  }).join('');
+};
+var oldCallContact=window.callContact;
+window.callContact=function(id,video){
+  var c=(contacts||[]).find(function(x){return x.id===id});if(!c)return;
+  startCall(c.name,c.code,c.letter,!!video,function(ok){
+    if(ok){
+      c.calls=(c.calls||0)+1;c.lastCall=Date.now();
+      callHistory.unshift({code:c.code,name:c.name,letter:c.letter,at:Date.now(),video:!!video});
+      saveCloud();renderRecent();
+    }
+  });
+};
+/* Remove conflicting legacy page stacking: exactly one visible screen at a time. */
+var style=document.createElement('style');
+style.textContent=`
+.screen{position:absolute!important;inset:42px 0 68px!important;display:flex!important;flex-direction:column!important;overflow-y:auto!important;opacity:0!important;visibility:hidden!important;pointer-events:none!important;transform:translateY(14px)!important;z-index:1!important;transition:opacity .24s ease,transform .28s cubic-bezier(.2,.8,.2,1),visibility 0s linear .28s!important;backface-visibility:hidden}
+.screen.active{opacity:1!important;visibility:visible!important;pointer-events:auto!important;transform:translateY(0)!important;z-index:3!important;transition:opacity .24s ease,transform .28s cubic-bezier(.2,.8,.2,1),visibility 0s!important}
+.screen.under,.screen.leaving{opacity:0!important;visibility:hidden!important;pointer-events:none!important;transform:translateY(10px)!important;z-index:1!important}
+.screen.active.under{opacity:1!important;visibility:visible!important;transform:translateY(0)!important}
+.ct-actions button{width:36px;height:36px;border-radius:12px;display:grid;place-items:center;transition:transform .18s ease,background .18s ease}
+.ct-actions button:active,.tab:active,.icon-btn:active{transform:scale(.94)}
+.glass,.card,.modal .mbox{backface-visibility:hidden}
+`;
+document.head.appendChild(style);
+/* Refresh the call log when returning to the home screen. */
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&typeof renderRecent==='function')renderRecent()});
+})();
+</script>
+
 </body>
 </html>
