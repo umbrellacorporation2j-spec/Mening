@@ -412,6 +412,22 @@
     </div>
 
     <div class="sg">
+      <h3>الخصوصية والحظر</h3>
+      <div class="si-group">
+        <div class="si" onclick="MENING.openBlockedModal()">
+          <div class="l">
+            <div class="ii danger"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M4.93 4.93l14.14 14.14"/></svg></div>
+            <div>
+              <div class="lb">المستخدمون المحظورون</div>
+              <div class="vl">إدارة قائمة الحظر وإلغائه</div>
+            </div>
+          </div>
+          <span class="vl" id="blockedCountLbl">0</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sg">
       <div class="si-group">
         <div class="si" onclick="MENING.confirmLogout()">
           <div class="l">
@@ -694,6 +710,17 @@
   <div class="ios-picker" id="iosPicker">
     <div class="ios-picker-title" id="iosPickerTitle">اختر</div>
     <div id="iosPickerList"></div>
+  </div>
+</div>
+
+
+<div class="modal-bg" id="blockedModal" onclick="if(event.target===this)MENING.closeModal('blockedModal')">
+  <div class="modal-box">
+    <h2>المستخدمون المحظورون</h2>
+    <div id="blockedList" style="max-height:52vh;overflow-y:auto;margin-bottom:12px"></div>
+    <div class="modal-btns">
+      <button type="button" class="btn-secondary btn-full" onclick="MENING.closeModal('blockedModal')">إغلاق</button>
+    </div>
   </div>
 </div>
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mening-v16';
+const CACHE_NAME = 'mening-v17';
 const PRECACHE_ASSETS = [
   'index.html',
   'styles.css',
@@ -60,6 +60,18 @@ self.addEventListener('fetch', (e) => {
         })
         .catch(() => cached || new Response('', { status: 504 }));
       return cached || fetchPromise;
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const c of clients) {
+        if ('focus' in c) return c.focus();
+      }
+      if (self.clients.openWindow) return self.clients.openWindow('index.html');
     })
   );
 });

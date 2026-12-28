@@ -130,6 +130,8 @@
     contacts: [],
     communities: [],
     history: [],
+    blockedUsers: [],
+    wakeLock: null,
     prefs: {
       theme: 'light',
       quality: '720p',
@@ -311,9 +313,12 @@
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return parsed;
       }
-      // One-time migration from legacy unscoped keys
+      // One-time migration from legacy unscoped keys (STRICTLY locked to a single UID!)
+      const migratedTo = localStorage.getItem('mening_legacy_migrated_to');
+      if (migratedTo && migratedTo !== uid) return null;
       const legacy = readLegacyLocal();
-      if (legacy.u && (legacy.u.code || (legacy.ct && legacy.ct.length))) {
+      if (!migratedTo && legacy.u && (legacy.u.code || (legacy.ct && legacy.ct.length))) {
+        localStorage.setItem('mening_legacy_migrated_to', uid);
         const cleanCode = normCode(legacy.u.code);
         return {
           user: {
@@ -346,6 +351,7 @@
         contacts: state.contacts,
         communities: state.communities,
         history: state.history,
+        blockedUsers: state.blockedUsers,
         prefs: state.prefs,
         offlineMsgQueue: state.offlineMsgQueue,
         savedAt: Date.now()
@@ -485,6 +491,7 @@
         joinedAt: c.joinedAt || Date.now()
       })),
       history: state.history.slice(0, 300),
+      blockedUsers: Array.isArray(state.blockedUsers) ? state.blockedUsers.slice(0, 300) : [],
       prefs: state.prefs,
       updatedAt: Date.now()
     };
@@ -565,12 +572,45 @@
     }
   }
 
-  /* ---------- Google / Email Auth Loading (NEVER overwrites existing code!) ---------- */
+  function resetAccountState() {
+    clearTimeout(state.cloudTimer);
+    state.cloudTimer = null;
+    if (state.roomMsgUnsub) { try { state.roomMsgUnsub(); } catch (_) {} state.roomMsgUnsub = null; }
+    if (state.roomDocUnsub) { try { state.roomDocUnsub(); } catch (_) {} state.roomDocUnsub = null; }
+    if (state.incomingUnsub) { try { state.incomingUnsub(); } catch (_) {} state.incomingUnsub = null; }
+    state.user = {
+      uid: '',
+      code: '',
+      previousCodes: [],
+      codeRotationMode: 'locked',
+      autoRotateHours: 168,
+      lastCodeRotatedAt: 0,
+      name: 'مستخدم',
+      email: '',
+      provider: 'guest',
+      photo: null
+    };
+    state.contacts = [];
+    state.communities = [];
+    state.history = [];
+    state.blockedUsers = [];
+    state.offlineMsgQueue = [];
+    state.roomMessages.clear();
+    state.seenCalls.clear();
+    state.currentRoom = null;
+    state.replyTo = null;
+    state.selectedContactIds.clear();
+    state.selectMode = false;
+  }
+
+  /* ---------- Google / Email Auth Loading (NEVER leaks or overwrites!) ---------- */
   async function handleAuthenticatedUser(fu, showWelcome) {
     if (!fu || !fu.uid) return;
     if (state.authLoading) return;
     state.authLoading = true;
     state.syncing = true;
+    // CRITICAL: Always wipe previous account data from memory BEFORE loading the new UID
+    resetAccountState();
 
     try {
       const uid = fu.uid;
@@ -583,6 +623,7 @@
         state.contacts = dedupeContacts(cached.contacts);
         state.communities = Array.isArray(cached.communities) ? cached.communities : [];
         state.history = normalizeHistory(cached.history);
+        state.blockedUsers = Array.isArray(cached.blockedUsers) ? cached.blockedUsers : [];
         state.prefs = { ...state.prefs, ...(cached.prefs || {}) };
       } else {
         state.user = {
@@ -622,6 +663,7 @@
             if (Array.isArray(d.contacts)) state.contacts = dedupeContacts(d.contacts);
             if (Array.isArray(d.communities)) state.communities = d.communities;
             if (Array.isArray(d.history)) state.history = normalizeHistory(d.history);
+            if (Array.isArray(d.blockedUsers)) state.blockedUsers = d.blockedUsers;
             if (d.prefs && typeof d.prefs === 'object') state.prefs = { ...state.prefs, ...d.prefs };
           }
         } catch (err) {
@@ -954,6 +996,7 @@
 
   function startGuest() {
     const guestUid = getOrCreateGuestUid();
+    resetAccountState();
     const cached = loadLocalFor(guestUid);
     if (cached) {
       state.user = { ...state.user, ...cached.user, uid: guestUid, provider: 'guest' };
@@ -979,6 +1022,7 @@
     saveLocal();
     applyPrefs();
     applyUserUI();
+    updateBlockedUI();
     renderContacts();
     renderHistory();
     renderCommunities();
@@ -1002,12 +1046,19 @@
     if (state.comActive) leaveCommunityCall();
     if (state.currentRoom) closeRoom();
     cleanupPresence();
+    releaseWakeLock();
+    resetAccountState();
+    try { localStorage.removeItem('mening_last_uid'); } catch (_) {}
+    applyUserUI();
+    renderContacts();
+    renderHistory();
+    renderCommunities();
     if (state.fbAuth) state.fbAuth.signOut().catch(() => {});
     $('#tabs').classList.add('hide');
     const lg = $('#login');
     lg.style.display = 'flex';
     requestAnimationFrame(() => lg.classList.remove('hide'));
-    toast('تم تسجيل الخروج');
+    toast('تم تسجيل الخروج ومسح جلسة الحساب من الذاكرة');
   }
 
   function authErrorText(e) {
@@ -1366,6 +1417,7 @@
       { id: 'select', ic: IC.checkCircle, label: 'تحديد جهة الاتصال', fn: () => { closeCtx(); toggleSelectMode(id); } },
       { id: 'copy', ic: IC.copy, label: 'نسخ الرمز', fn: () => { closeCtx(); copyText(c.code, 'تم نسخ رمز ' + c.name); } },
       { id: 'fav', ic: IC.star, label: c.fav ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة', fn: () => { closeCtx(); toggleFav(id); } },
+      { id: 'block', ic: IC.ban, label: 'حظر المستخدم', danger: true, fn: () => { closeCtx(); blockUser({ uid: c.targetUid, code: c.code, name: c.name, photo: c.photo }); } },
       { id: 'del', ic: IC.trash, label: 'حذف جهة الاتصال', danger: true, fn: () => { closeCtx(); deleteContact(id); } }
     ].map((it) => '<button type="button" class="sheet-item ' + (it.danger ? 'danger' : '') + '" data-ctx="' + it.id + '"><span class="si-ic">' + it.ic + '</span>' + it.label + '</button>').join('');
 
@@ -1379,6 +1431,7 @@
       else if (key === 'select') { closeCtx(); toggleSelectMode(id); }
       else if (key === 'copy') { closeCtx(); copyText(c.code, 'تم نسخ الرمز'); }
       else if (key === 'fav') { closeCtx(); toggleFav(id); }
+      else if (key === 'block') { closeCtx(); askConfirm('حظر المستخدم', 'لن يتمكن ' + c.name + ' من الاتصال بك بعد الحظر.', () => blockUser({ uid: c.targetUid, code: c.code, name: c.name, photo: c.photo }), 'حظر'); }
       else if (key === 'del') { closeCtx(); deleteContact(id); }
     };
     $('#ctxSheetBg').classList.add('show');
@@ -1386,6 +1439,122 @@
 
   function closeCtx() {
     $('#ctxSheetBg').classList.remove('show');
+  }
+
+
+  /* ---------- User Blocking System (Per-Account) ---------- */
+  function isBlocked(code, targetUid) {
+    const nc = normCode(code);
+    return (state.blockedUsers || []).some((b) =>
+      (targetUid && b.uid && b.uid === targetUid) ||
+      (nc && b.code && normCode(b.code) === nc)
+    );
+  }
+
+  function blockUser({ uid = '', code = '', name = '', photo = null }) {
+    const nc = normCode(code);
+    if (!uid && !nc) return;
+    if (isBlocked(nc, uid)) { toast('هذا المستخدم محظور بالفعل'); return; }
+    state.blockedUsers.unshift({
+      uid: uid || '',
+      code: nc,
+      name: name || nc || 'مستخدم',
+      photo: photo || null,
+      blockedAt: Date.now()
+    });
+    scheduleCloudSave(true);
+    updateBlockedUI();
+    toast('تم حظر ' + (name || nc));
+  }
+
+  function unblockUser(uidOrCode) {
+    const nc = normCode(uidOrCode);
+    state.blockedUsers = (state.blockedUsers || []).filter((b) =>
+      !(b.uid && b.uid === uidOrCode) && !(nc && normCode(b.code) === nc)
+    );
+    scheduleCloudSave(true);
+    updateBlockedUI();
+    renderBlockedList();
+    toast('تم إلغاء الحظر');
+  }
+
+  function updateBlockedUI() {
+    const lbl = $('#blockedCountLbl');
+    if (lbl) lbl.textContent = String((state.blockedUsers || []).length);
+  }
+
+  function renderBlockedList() {
+    const box = $('#blockedList');
+    if (!box) return;
+    const list = state.blockedUsers || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty" style="padding:18px"><p>لا يوجد مستخدمون محظورون حالياً</p></div>';
+      return;
+    }
+    box.innerHTML = '<div class="tg-list">' + list.map((b) =>
+      '<div class="tg-row">' + avatarMarkup(b, 'avatar-sm') +
+        '<div class="item-body"><div class="item-title">' + esc(b.name || b.code) + '</div><div class="item-code">' + esc(b.code || '') + '</div></div>' +
+        '<button type="button" class="btn-soft" data-unblock="' + esc(b.uid || b.code) + '">إلغاء الحظر</button>' +
+      '</div>'
+    ).join('') + '</div>';
+    box.onclick = (e) => {
+      const btn = e.target.closest('[data-unblock]');
+      if (btn) unblockUser(btn.dataset.unblock);
+    };
+  }
+
+  function openBlockedModal() {
+    renderBlockedList();
+    openModal('blockedModal');
+  }
+
+  /* ---------- Screen Wake Lock & Background Call Notifications ---------- */
+  async function acquireWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !state.wakeLock) {
+        state.wakeLock = await navigator.wakeLock.request('screen');
+        state.wakeLock.addEventListener('release', () => { state.wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+
+  function releaseWakeLock() {
+    try {
+      if (state.wakeLock) { state.wakeLock.release(); state.wakeLock = null; }
+    } catch (_) {}
+  }
+
+  async function requestNotifPermission() {
+    try {
+      if ('Notification' in window && Notification.permission === 'default') {
+        await Notification.requestPermission();
+      }
+    } catch (_) {}
+  }
+
+  async function showIncomingNotification(displayName, call) {
+    try {
+      if (state.prefs.notif === false) return;
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const title = call.video ? 'مكالمة فيديو واردة · MENING' : 'مكالمة صوتية واردة · MENING';
+      const body = 'يتصل بك: ' + displayName;
+      const opts = {
+        body,
+        icon: 'icon-192.png',
+        badge: 'icon-192.png',
+        tag: 'mening-call-' + (call.id || call.remoteCode),
+        requireInteraction: true,
+        vibrate: [300, 150, 300, 150, 300]
+      };
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && reg.showNotification) {
+          await reg.showNotification(title, opts);
+          return;
+        }
+      }
+      new Notification(title, opts);
+    } catch (_) {}
   }
 
   /* ---------- Call History ---------- */
@@ -2708,7 +2877,13 @@
   }
 
   function showIncomingCall(call) {
+    // Auto-reject calls from blocked users silently
+    if (isBlocked(call.remoteCode, call.remoteUid)) {
+      try { call.close('rejected'); } catch (_) {}
+      return;
+    }
     state.pendingCall = call;
+    acquireWakeLock();
     state.prevScreenBeforeCall = state.currentScreen;
     const c = findContact(call.remoteCode, call.remoteUid);
     const displayName = c ? c.name : (call.remoteName || call.remoteCode);
@@ -2718,6 +2893,7 @@
     $('#incAvatar').innerHTML = (c && c.photo) ? '<img src="' + esc(c.photo) + '" alt="">' : esc((displayName || 'م')[0]);
     go('incoming');
 
+    showIncomingNotification(displayName, call);
     vib([300, 200, 300]);
     clearInterval(state.ringTimer);
     state.ringTimer = setInterval(() => vib([300, 200, 300]), 2000);
@@ -2834,6 +3010,7 @@
   }
 
   function endCall(byRemote = false, silent = false, statusOverride = null) {
+    releaseWakeLock();
     clearInterval(state.callTimer);
     state.callTimer = null;
     const durSec = state.callStartedAt ? Math.floor((Date.now() - state.callStartedAt) / 1000) : 0;
@@ -3157,6 +3334,16 @@
       setConnStatus('off', 'غير متصل');
     });
 
+    // Re-sync presence & incoming calls when user unlocks phone or switches back to tab
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isSignedInCloud()) {
+        syncPresenceAndIncoming();
+        flushOfflineMessages();
+      }
+    });
+    // Ask notification permission once on first user click (graceful, non-blocking)
+    document.addEventListener('click', () => requestNotifPermission(), { once: true });
+
     window.addEventListener('pagehide', () => cleanupPresence());
 
     // Service Worker Registration
@@ -3223,7 +3410,7 @@
     toggleCommunityCall, leaveCommunityCall,
     toggleDark: () => { state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark'; applyPrefs(); scheduleCloudSave(); },
     togglePrefKey: (k) => { state.prefs[k] = state.prefs[k] === false ? true : false; applyPrefs(); scheduleCloudSave(); },
-    closeCtx, closeIosPicker,
+    closeCtx, closeIosPicker, openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,
     // Test helpers (read-only / deterministic unit verification)
     _state: state,
     _normCode: normCode,
