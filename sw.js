@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mening-v20';
+const CACHE_NAME = 'mening-v21';
 const PRECACHE_ASSETS = [
   'index.html',
   'styles.css',

@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V1.0.1';
+  const APP_VERSION = 'V1.0.2';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -359,6 +359,7 @@
         communities: state.communities,
         history: state.history,
         blockedUsers: state.blockedUsers,
+        hiddenMsgIds: Array.from(state.hiddenMsgIds || []).slice(-500),
         privacy: state.privacy,
         prefs: state.prefs,
         offlineMsgQueue: state.offlineMsgQueue,
@@ -500,6 +501,7 @@
       })),
       history: state.history.slice(0, 300),
       blockedUsers: Array.isArray(state.blockedUsers) ? state.blockedUsers.slice(0, 300) : [],
+      hiddenMsgIds: Array.from(state.hiddenMsgIds || []).slice(-500),
       privacy: state.privacy,
       prefs: state.prefs,
       updatedAt: Date.now()
@@ -606,7 +608,9 @@
     state.privacy = { whoCanCall: 'everyone', whoCanAdd: 'everyone', revokeOldCode: true };
     state.offlineMsgQueue = [];
     state.roomMessages.clear();
+    state.hiddenMsgIds.clear();
     state.seenCalls.clear();
+    state.authLoading = false;
     state.currentRoom = null;
     state.replyTo = null;
     state.selectedContactIds.clear();
@@ -616,7 +620,7 @@
   /* ---------- Google / Email Auth Loading (NEVER leaks or overwrites!) ---------- */
   async function handleAuthenticatedUser(fu, showWelcome) {
     if (!fu || !fu.uid) return;
-    if (state.authLoading) return;
+    if (state.authLoading && state.user.uid === fu.uid) return;
     state.authLoading = true;
     state.syncing = true;
     // CRITICAL: Always wipe previous account data from memory BEFORE loading the new UID
@@ -634,6 +638,7 @@
         state.communities = Array.isArray(cached.communities) ? cached.communities : [];
         state.history = normalizeHistory(cached.history);
         state.blockedUsers = Array.isArray(cached.blockedUsers) ? cached.blockedUsers : [];
+        state.hiddenMsgIds = new Set(Array.isArray(cached.hiddenMsgIds) ? cached.hiddenMsgIds : []);
         if (cached.privacy) state.privacy = { ...state.privacy, ...cached.privacy };
         state.prefs = { ...state.prefs, ...(cached.prefs || {}) };
       } else {
@@ -675,6 +680,7 @@
             if (Array.isArray(d.communities)) state.communities = d.communities;
             if (Array.isArray(d.history)) state.history = normalizeHistory(d.history);
             if (Array.isArray(d.blockedUsers)) state.blockedUsers = d.blockedUsers;
+            if (Array.isArray(d.hiddenMsgIds)) state.hiddenMsgIds = new Set(d.hiddenMsgIds);
             if (d.privacy && typeof d.privacy === 'object') state.privacy = { ...state.privacy, ...d.privacy };
             if (d.prefs && typeof d.prefs === 'object') state.prefs = { ...state.prefs, ...d.prefs };
           }
@@ -957,6 +963,7 @@
   }
 
   function openEmailAuth(mode = 'login') {
+    state.signingCancelled = false;
     state.emailMode = mode;
     const isReg = mode === 'register';
     $('#emailTitle').textContent = isReg ? 'إنشاء حساب جديد' : 'تسجيل الدخول بالبريد';
@@ -1062,7 +1069,8 @@
     );
   }
 
-  function logout() {
+  async function logout() {
+    state.signingCancelled = true;
     if (state.activeCall) endCall(true, true);
     if (state.comActive) leaveCommunityCall();
     if (state.currentRoom) closeRoom();
@@ -1074,7 +1082,11 @@
     renderContacts();
     renderHistory();
     renderCommunities();
-    if (state.fbAuth) state.fbAuth.signOut().catch(() => {});
+    try { sessionStorage.removeItem('mening_sid'); } catch (_) {}
+    state.sessionId = genId('sid');
+    if (state.fbAuth) {
+      try { await state.fbAuth.signOut(); } catch (_) {}
+    }
     $('#tabs').classList.add('hide');
     const lg = $('#login');
     lg.style.display = 'flex';
@@ -2215,6 +2227,8 @@
         qs.docs.forEach((doc) => {
           aliveIds.add(doc.id);
           const d = doc.data() || {};
+          const existing = state.roomMessages.get(doc.id);
+          if (existing && existing.deleted && !d.deleted) { return; }
           state.roomMessages.set(doc.id, { ...d, id: doc.id, status: 'sent' });
         });
         // Remove messages deleted by mods (keep local sending/failed)
@@ -2420,8 +2434,9 @@
           }
         } else if (act === 'delMe') {
           state.hiddenMsgIds.add(m.id);
+          scheduleCloudSave(true);
           renderRoomMessages();
-          toast('تم إخفاء الرسالة لديك فقط');
+          toast('تم حذف الرسالة لديك فقط ولن تظهر مجدداً');
         } else if (act === 'delAll') {
           const byMod = !isMe && isRoomMod(r);
           askConfirm('حذف لدى الجميع', byMod ? 'سيظهر لجميع الأعضاء: تم حذف هذه الرسالة بواسطة المشرف.' : 'سيتم حذف الرسالة لدى جميع الأعضاء.', async () => {
@@ -2437,7 +2452,13 @@
                   deleted: true, deletedByMod: byMod, text: '', deletedAt: m.deletedAt
                 });
               } catch (_) {
-                toast('تعذر تحديث الحذف على الخادم');
+                try {
+                  await state.fbDb.collection('communities').doc(normCode(r.code)).collection('messages').doc(m.id).delete();
+                } catch (e2) {
+                  state.hiddenMsgIds.add(m.id);
+                  scheduleCloudSave(true);
+                  toast('حُذفت محلياً — تأكد من نشر أحدث قواعد firestore.rules');
+                }
               }
             }
             if (r.pinnedMsg && r.pinnedMsg.id === m.id) {
