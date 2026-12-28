@@ -165,6 +165,13 @@ service cloud.firestore {
           && request.resource.data.code == resource.data.code
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['pendingUids', 'pendingList', 'updatedAt']))
+        ||
+        // DM participant can update shared wallpaper & updatedAt
+        (resource.data.isDM == true
+          && resource.data.memberUids is list
+          && request.auth.uid in resource.data.memberUids
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['wallpaper', 'updatedAt']))
       );
 
       allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
@@ -180,12 +187,12 @@ service cloud.firestore {
           && isTs(request.resource.data.createdAt)
           && (!('replyTo' in request.resource.data) || request.resource.data.replyTo == null || request.resource.data.replyTo is map)
           && request.resource.data.keys().hasOnly([
-            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'reactions', 'deleted', 'deletedByMod', 'deletedAt', 'createdAt'
+            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'img', 'media', 'audio', 'reactions', 'deliveredTo', 'readBy', 'scheduledFrom', 'deleted', 'deletedByMod', 'deletedAt', 'createdAt'
           ]);
         allow update: if isSignedIn() && (
-          // Any community member can toggle reactions on a message
+          // Any community member can toggle reactions, update view-once state, or mark delivered/read receipts
           (isCommunityMember(roomCode)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'img', 'media', 'deliveredTo', 'readBy']))
           ||
           // Sender or moderator/owner can soft-delete for everyone with audit label
           ((resource.data.senderUid == request.auth.uid || isCommunityMod(roomCode))
@@ -196,6 +203,13 @@ service cloud.firestore {
           resource.data.senderUid == request.auth.uid ||
           isCommunityMod(roomCode)
         );
+      }
+
+      // Scheduled messages (owner-only; ready for Cloud Function server-side dispatch)
+      match /scheduled/{schedId} {
+        allow read, create, update, delete: if isCommunityMember(roomCode)
+          && (request.resource == null || request.resource.data.senderUid == request.auth.uid)
+          && (resource == null || resource.data.senderUid == request.auth.uid);
       }
     }
 

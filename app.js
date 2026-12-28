@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V1.0.3';
+  const APP_VERSION = 'V2.0';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -158,6 +158,14 @@
     roomMsgUnsub: null,
     roomDocUnsub: null,
     offlineMsgQueue: [],
+    chatFilter: 'all',
+    localWallpapers: {},
+    scheduledMsgs: [],
+    editingSchedId: null,
+    mediaTab: 'link',
+    pendingMediaFile: null,
+    pendingMediaUrl: '',
+    pendingMediaKind: 'image',
     replyTo: null,
     ctxMsgId: null,
     activeAdminTab: 'info',
@@ -169,6 +177,7 @@
     fbDb: null,
     authUnsub: null,
     authLoading: false,
+    authEpoch: 0,
     syncing: false,
     cloudTimer: null,
     signingCancelled: false,
@@ -336,6 +345,35 @@
     return null;
   }
 
+
+  /* ---------- V2.0: Offline Per-UID Room Message Cache ---------- */
+  function roomCacheKey(roomCode) {
+    return 'mening_chatcache_' + (state.user.uid || 'guest') + '_' + normCode(roomCode);
+  }
+  function saveRoomCache(roomCode) {
+    try {
+      if (!state.user.uid || !roomCode) return;
+      const arr = Array.from(state.roomMessages.values())
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+        .slice(-150)
+        .map((m) => {
+          const copy = { ...m };
+          if (copy.audio && copy.audio.data && copy.audio.data.length > 250000) copy.audio = { ...copy.audio, data: '' };
+          return copy;
+        });
+      localStorage.setItem(roomCacheKey(roomCode), JSON.stringify(arr));
+    } catch (_) {}
+  }
+  function loadRoomCache(roomCode) {
+    try {
+      if (!state.user.uid || !roomCode) return [];
+      const raw = localStorage.getItem(roomCacheKey(roomCode));
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) { return []; }
+  }
+
   function saveLocal() {
     try {
       if (!state.user.uid) return;
@@ -350,6 +388,8 @@
         privacy: state.privacy,
         prefs: state.prefs,
         offlineMsgQueue: state.offlineMsgQueue,
+        localWallpapers: state.localWallpapers || {},
+        scheduledMsgs: (state.scheduledMsgs || []).slice(0, 100),
         savedAt: Date.now()
       };
       localStorage.setItem(storageKey(uid), JSON.stringify(payload));
@@ -594,6 +634,10 @@
     state.blockedUsers = [];
     state.privacy = { whoCanCall: 'everyone', whoCanAdd: 'everyone', revokeOldCode: true };
     state.offlineMsgQueue = [];
+    state.localWallpapers = {};
+    state.scheduledMsgs = [];
+    state.editingSchedId = null;
+    if (typeof cancelVoiceRec === 'function') { try { cancelVoiceRec(true); } catch (_) {} }
     state.roomMessages.clear();
     state.hiddenMsgIds.clear();
     state.seenCalls.clear();
@@ -608,11 +652,13 @@
   async function handleAuthenticatedUser(fu, showWelcome) {
     if (!fu || !fu.uid) return;
     if (state.authLoading && state.user.uid === fu.uid) return;
-    state.authLoading = true;
-    state.syncing = true;
-    // CRITICAL: Purge legacy unscoped keys & wipe previous account data from memory BEFORE loading the new UID
+    const myEpoch = ++state.authEpoch;
+    // CRITICAL: Reset FIRST, then set authLoading/syncing so resetAccountState() cannot clear the lock!
     purgeLegacyKeys();
     resetAccountState();
+    state.authLoading = true;
+    state.syncing = true;
+    state.user.uid = fu.uid;
 
     try {
       const uid = fu.uid;
@@ -620,8 +666,15 @@
 
       // Start from local cache for this specific UID first
       const cached = loadLocalFor(uid);
-      if (cached) {
-        state.user = { ...state.user, ...cached.user, uid, provider };
+      if (cached && cached.user && cached.user.uid === uid) {
+        state.user = {
+          ...state.user,
+          ...cached.user,
+          uid,
+          provider,
+          email: fu.email || cached.user.email || '',
+          name: cached.user.name || fu.displayName || 'مستخدم'
+        };
         state.contacts = dedupeContacts(cached.contacts);
         state.communities = Array.isArray(cached.communities) ? cached.communities : [];
         state.history = normalizeHistory(cached.history);
@@ -650,6 +703,7 @@
       if (state.fbDb) {
         try {
           const snap = await state.fbDb.collection('users').doc(uid).get();
+          if (myEpoch !== state.authEpoch) return;
           fetchSucceeded = true;
           if (snap.exists) {
             remoteExists = true;
@@ -712,8 +766,10 @@
       syncJoinedCommunitiesList();
       if (showWelcome) toast('مرحبًا ' + state.user.name);
     } finally {
-      state.syncing = false;
-      state.authLoading = false;
+      if (myEpoch === state.authEpoch) {
+        state.syncing = false;
+        state.authLoading = false;
+      }
     }
   }
 
@@ -1073,14 +1129,17 @@
     renderCommunities();
     try { sessionStorage.removeItem('mening_sid'); } catch (_) {}
     state.sessionId = genId('sid');
+    state.authEpoch++;
     if (state.fbAuth) {
       try { await state.fbAuth.signOut(); } catch (_) {}
     }
-    $('#tabs').classList.add('hide');
-    const lg = $('#login');
-    lg.style.display = 'flex';
-    requestAnimationFrame(() => lg.classList.remove('hide'));
-    toast('تم تسجيل الخروج ومسح جلسة الحساب من الذاكرة');
+    // Hard reload guarantees 100% clean JS memory, listeners, and WebRTC state
+    try { window.location.replace(window.location.pathname + '?v=104'); } catch (_) {
+      $('#tabs').classList.add('hide');
+      const lg = $('#login');
+      lg.style.display = 'flex';
+      requestAnimationFrame(() => lg.classList.remove('hide'));
+    }
   }
 
   function authErrorText(e) {
@@ -1360,6 +1419,7 @@
           '<div class="item-meta">' + (c.calls ? c.calls + ' مكالمة · ' + fmtDate(c.lastCall) : 'لم تتصل بعد') + '</div>' +
         '</div>' +
         '<div class="item-actions">' +
+          '<button type="button" class="act-ic-btn" data-act="chat" data-cid="' + c.id + '" title="محادثة مباشرة"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"/></svg></button>' +
           '<button type="button" class="act-ic-btn call" data-act="audio" data-cid="' + c.id + '" title="مكالمة صوتية">' + IC.phone + '</button>' +
           '<button type="button" class="act-ic-btn" data-act="menu" data-cid="' + c.id + '" title="خيارات">' + IC.dots + '</button>' +
         '</div></div>';
@@ -1418,6 +1478,7 @@
           e.stopPropagation();
           const act = btn.dataset.act;
           if (act === 'audio') callContact(cid, false);
+          else if (act === 'chat') startDmWithContact(cid);
           else if (act === 'menu') openContactContextMenu(cid);
           return;
         }
@@ -1841,6 +1902,9 @@
       slowModeSec: Number((d && d.slowModeSec) || 0),
       pinnedMsg: (d && d.pinnedMsg) || null,
       permissions: perms,
+      isDM: !!d.isDM,
+      dmPeers: Array.isArray(d.dmPeers) ? d.dmPeers : [],
+      wallpaper: d.wallpaper || '',
       recentActions: Array.isArray(d && d.recentActions) ? d.recentActions : [],
       createdAt: (d && d.createdAt) || Date.now(),
       updatedAt: (d && d.updatedAt) || Date.now()
@@ -2083,15 +2147,59 @@
     } catch (_) {}
   }
 
+  function getDmDisplay(c) {
+    const peers = Array.isArray(c.dmPeers) ? c.dmPeers : [];
+    const other = peers.find((p) => p && p.uid !== state.user.uid) || peers[0];
+    if (!other) return { name: c.name || 'محادثة خاصة', photo: c.photo || null, code: c.code };
+    const saved = findContact(other.code, other.uid);
+    return {
+      name: (saved && saved.name) || other.name || other.code || 'مستخدم',
+      photo: (saved && saved.photo) || other.photo || null,
+      code: normCode((saved && saved.code) || other.code || '')
+    };
+  }
+
+  function setChatFilter(f) {
+    state.chatFilter = f || 'all';
+    $$('#chatFilterChips .chip').forEach((ch) => {
+      ch.classList.toggle('active', ch.dataset.gfilter === state.chatFilter);
+    });
+    renderCommunities();
+  }
+
   function renderCommunities() {
     const box = $('#communitiesList');
     if (!box) return;
-    if (!state.communities.length) {
-      box.innerHTML = '<div class="empty"><div class="empty-ic">' + IC.users + '</div><h3>لا توجد مجتمعات بعد</h3><p>أنشئ مجتمعًا جديدًا أو انضم باستخدام رمز الدعوة</p></div>';
+    let items = state.communities.slice();
+    if (state.chatFilter === 'dm') items = items.filter((c) => !!c.isDM);
+    else if (state.chatFilter === 'group') items = items.filter((c) => !c.isDM);
+
+    if (!items.length) {
+      const msg = state.chatFilter === 'dm'
+        ? '<h3>لا توجد محادثات خاصة بعد</h3><p>اضغط أيقونة المحادثة أعلاه لبدء دردشة مباشرة مع أي شخص</p>'
+        : (state.chatFilter === 'group'
+          ? '<h3>لا توجد مجتمعات بعد</h3><p>أنشئ مجتمعًا جديدًا أو انضم باستخدام رمز الدعوة</p>'
+          : '<h3>لا توجد محادثات أو مجتمعات بعد</h3><p>ابدأ محادثة خاصة أو أنشئ مجتمعاً جديداً</p>');
+      box.innerHTML = '<div class="empty"><div class="empty-ic">' + IC.users + '</div>' + msg + '</div>';
       return;
     }
     const tLabel = { text: 'نصي', video: 'فيديو', both: 'نصي + فيديو' };
-    box.innerHTML = '<div class="tg-list">' + state.communities.map((c) => {
+    box.innerHTML = '<div class="tg-list">' + items.map((c) => {
+      if (c.isDM) {
+        const d = getDmDisplay(c);
+        const av = d.photo
+          ? '<div class="avatar" style="background:transparent"><img src="' + esc(d.photo) + '" alt=""></div>'
+          : '<div class="avatar" style="background:' + senderColor(d.code || c.code) + ';color:#fff">' + esc((d.name || 'م')[0]) + '</div>';
+        return '<div class="tg-row" data-openroom="' + esc(c.code) + '">' +
+          av +
+          '<div class="item-body">' +
+            '<div class="item-title">' + esc(d.name) + ' <span class="dm-badge">خاص</span></div>' +
+            '<div class="item-preview">' + (c.description ? esc(c.description) : 'محادثة مباشرة · ' + esc(d.code)) + '</div>' +
+          '</div>' +
+          '<div class="item-actions">' +
+            '<button type="button" class="act-ic-btn del" data-delroom="' + esc(c.code) + '" title="حذف المحادثة">' + IC.trash + '</button>' +
+          '</div></div>';
+      }
       const av = '<div class="avatar" style="background:' + (c.photo ? 'transparent' : senderColor(c.code)) + ';color:#fff">' + comAvatarInner(c) + '</div>';
       const sub = c.description ? esc(c.description) : ((c.memberCount || 1) + ' عضو · ' + (tLabel[c.type] || 'نصي + فيديو'));
       return '<div class="tg-row" data-openroom="' + esc(c.code) + '">' +
@@ -2120,17 +2228,34 @@
   function syncRoomHeaderUI() {
     const r = state.currentRoom;
     if (!r) return;
-    $('#roomName').textContent = r.name || r.code;
-    const role = myRoleInRoom(r);
-    const roleTxt = role === 'owner' ? 'المالك' : (role === 'mod' ? 'مشرف' : 'عضو');
-    const slowTxt = r.slowModeSec ? (' · بطء ' + (r.slowModeSec >= 60 ? (r.slowModeSec / 60) + 'د' : r.slowModeSec + 'ث')) : '';
-    $('#roomMeta').textContent = ((r.memberUids || []).length || 1) + ' عضو · ' + roleTxt + slowTxt;
-    const av = $('#roomAvatar');
-    if (av) {
-      av.innerHTML = comAvatarInner(r);
-      av.style.background = r.photo ? 'transparent' : senderColor(r.code);
-      av.style.color = '#fff';
+    const memBtn = $('#roomMembersBtn');
+    if (r.isDM) {
+      const dm = getDmDisplay(r);
+      $('#roomName').textContent = dm.name;
+      $('#roomMeta').textContent = state.online ? 'محادثة مباشرة · ' + (dm.code || '') : 'غير متصل — وضع القراءة';
+      const av = $('#roomAvatar');
+      if (av) {
+        av.innerHTML = dm.photo ? '<img src="' + esc(dm.photo) + '" alt="">' : esc((dm.name || 'م')[0]);
+        av.style.background = dm.photo ? 'transparent' : senderColor(dm.code || r.code);
+        av.style.color = '#fff';
+      }
+      if (memBtn) memBtn.style.display = 'none';
+    } else {
+      $('#roomName').textContent = r.name || r.code;
+      const role = myRoleInRoom(r);
+      const roleTxt = role === 'owner' ? 'المالك' : (role === 'mod' ? 'مشرف' : 'عضو');
+      const slowTxt = r.slowModeSec ? (' · بطء ' + (r.slowModeSec >= 60 ? (r.slowModeSec / 60) + 'د' : r.slowModeSec + 'ث')) : '';
+      $('#roomMeta').textContent = ((r.memberUids || []).length || 1) + ' عضو · ' + roleTxt + slowTxt + (state.online ? '' : ' · غير متصل');
+      const av = $('#roomAvatar');
+      if (av) {
+        av.innerHTML = comAvatarInner(r);
+        av.style.background = r.photo ? 'transparent' : senderColor(r.code);
+        av.style.color = '#fff';
+      }
+      if (memBtn) memBtn.style.display = '';
     }
+    applyRoomWallpaper(r.code, r.wallpaper || '');
+    renderSchedStrip();
     const pinBanner = $('#pinnedBanner');
     if (pinBanner) {
       if (r.pinnedMsg && r.pinnedMsg.text) {
@@ -2179,8 +2304,17 @@
     state.replyTo = null;
     updateReplyBar();
 
+    const cachedMsgs = loadRoomCache(nc);
+    cachedMsgs.forEach((m) => { if (m && m.id) state.roomMessages.set(m.id, m); });
+    (state.offlineMsgQueue || []).forEach((q) => {
+      if (q && normCode(q.roomCode) === nc && q.msg && q.msg.id && !state.roomMessages.has(q.msg.id)) {
+        state.roomMessages.set(q.msg.id, { ...q.msg, status: 'pending' });
+      }
+    });
+
     syncRoomHeaderUI();
-    $('#roomChat').innerHTML = '<div style="margin:auto;text-align:center;color:var(--ink-3);font-size:13px">جاري تحميل الرسائل...</div>';
+    if (state.roomMessages.size > 0) renderRoomMessages();
+    else $('#roomChat').innerHTML = '<div style="margin:auto;text-align:center;color:var(--ink-3);font-size:13px">جاري تحميل الرسائل...</div>';
     switchRoomTab('chat');
     go('room');
 
@@ -2220,10 +2354,32 @@
           if (existing && existing.deleted && !d.deleted) { return; }
           state.roomMessages.set(doc.id, { ...d, id: doc.id, status: 'sent' });
         });
-        // Remove messages deleted by mods (keep local sending/failed)
         for (const [k, v] of state.roomMessages.entries()) {
           if (v.status === 'sent' && !aliveIds.has(k)) state.roomMessages.delete(k);
         }
+        if (isSignedInCloud() && state.user.uid) {
+          const toMark = [];
+          qs.docs.forEach((doc) => {
+            const d = doc.data() || {};
+            if (d.senderUid && d.senderUid !== state.user.uid && !d.deleted) {
+              const delArr = Array.isArray(d.deliveredTo) ? d.deliveredTo : [];
+              const readArr = Array.isArray(d.readBy) ? d.readBy : [];
+              if (!delArr.includes(state.user.uid) || !readArr.includes(state.user.uid)) {
+                toMark.push(doc.id);
+              }
+            }
+          });
+          if (toMark.length && typeof firebase !== 'undefined' && firebase.firestore) {
+            const fv = firebase.firestore.FieldValue;
+            toMark.slice(-25).forEach((mid) => {
+              ref.collection('messages').doc(mid).update({
+                deliveredTo: fv.arrayUnion(state.user.uid),
+                readBy: fv.arrayUnion(state.user.uid)
+              }).catch(() => {});
+            });
+          }
+        }
+        saveRoomCache(nc);
         renderRoomMessages();
       }, (err) => {
         console.warn('Room messages listener error:', err);
@@ -2287,6 +2443,77 @@
     }
   }
 
+  function fmtAudioTime(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  }
+
+  function extractYouTubeId(url) {
+    const m = String(url || '').match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  function isVideoUrl(url) {
+    return /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(String(url || ''));
+  }
+
+  function msgTickHtml(m) {
+    const single = '<span class="tick sent" title="تم الإرسال"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>';
+    const dbl = '<svg width="17" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L7 17l-4-4"/><path d="M22 10l-7.5 7.5L13 16"/></svg>';
+    if (m.status === 'pending' || m.status === 'sending') {
+      return '<span class="tick pending" title="بانتظار الإنترنت"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>';
+    }
+    if (m.status === 'failed') {
+      return '<span class="tick" title="فشل — اضغط للإعادة">' + IC.alert + '</span>';
+    }
+    const readBy = Array.isArray(m.readBy) ? m.readBy.filter((u) => u && u !== m.senderUid) : [];
+    if (readBy.length > 0) return '<span class="tick read" title="تمت القراءة">' + dbl + '</span>';
+    const delTo = Array.isArray(m.deliveredTo) ? m.deliveredTo.filter((u) => u && u !== m.senderUid) : [];
+    if (delTo.length > 0) return '<span class="tick delivered" title="تم الاستلام">' + dbl + '</span>';
+    return single;
+  }
+
+  function renderMediaBubble(m, isMe) {
+    const media = m.media || (m.img && m.img.data ? { url: m.img.data, kind: 'image', viewOnce: !!m.img.viewOnce, viewedBy: m.img.viewedBy || [] } : null);
+    if (!media || !media.url) return '';
+    const url = media.url;
+    if (media.viewOnce) {
+      const opened = (media.viewedBy || []).includes(state.user.uid) && !isMe;
+      return opened
+        ? '<div class="vo-pill opened"><span>تم فتح الوسائط (انتهت صلاحية العرض)</span></div>'
+        : '<div class="vo-pill" data-openimg="' + esc(m.id) + '">' + IC.lock + '<span>صورة تُعرض مرة واحدة (حماية قصوى)</span></div>';
+    }
+    const ytId = extractYouTubeId(url);
+    if (ytId) {
+      return '<div class="msg-video-wrap"><iframe src="https://www.youtube.com/embed/' + esc(ytId) + '" allowfullscreen loading="lazy"></iframe></div>';
+    }
+    if (media.kind === 'video' || isVideoUrl(url)) {
+      return '<div class="msg-video-wrap"><video src="' + esc(url) + '" controls playsinline preload="metadata"></video><span class="msg-media-badge">فيديو ذكي</span></div>';
+    }
+    return '<div class="msg-img-wrap" data-openimg="' + esc(m.id) + '">' +
+      '<img src="' + esc(url) + '" alt="" draggable="false" loading="lazy">' +
+      (media.isSmartLink ? '<span class="msg-media-badge">جودة أصلية</span>' : '') +
+      '<button type="button" class="msg-img-save" data-saveimg="' + esc(m.id) + '">حفظ</button>' +
+    '</div>';
+  }
+
+  function renderAudioBubble(m) {
+    if (!m.audio || !m.audio.data) return '';
+    const dur = fmtAudioTime(m.audio.duration || 0);
+    const bars = [35,60,45,85,55,95,70,40,80,65,50,90,60,45,75,55,40,70,85,50];
+    const barsHtml = bars.map((h, i) => '<i style="height:' + h + '%" data-bi="' + i + '"></i>').join('');
+    return '<div class="msg-audio" data-audmsg="' + esc(m.id) + '">' +
+      '<button type="button" class="msg-audio-play" data-audplay="' + esc(m.id) + '" title="تشغيل">' +
+        '<svg class="ic ic-xs" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5v14l11-7z"/></svg>' +
+      '</button>' +
+      '<div class="msg-audio-mid">' +
+        '<div class="msg-audio-track" data-audseek="' + esc(m.id) + '">' + barsHtml + '</div>' +
+        '<div class="msg-audio-meta"><span class="aud-time" id="audTime_' + esc(m.id) + '">' + dur + '</span><button type="button" class="msg-audio-spd" data-audspd="' + esc(m.id) + '">1×</button></div>' +
+      '</div></div>';
+  }
+
   function renderRoomMessages() {
     const box = $('#roomChat');
     if (!box) return;
@@ -2297,16 +2524,12 @@
       box.innerHTML = '<div style="margin:auto;text-align:center;color:var(--ink-3);font-size:13px;background:var(--surface);padding:8px 16px;border-radius:999px">لا توجد رسائل بعد. ابدأ المحادثة!</div>';
       return;
     }
-    const statusIcon = {
-      sending: IC.clock,
-      sent: IC.checkDouble,
-      failed: IC.alert
-    };
     const pinnedId = state.currentRoom && state.currentRoom.pinnedMsg ? state.currentRoom.pinnedMsg.id : null;
+    const isDM = state.currentRoom && state.currentRoom.isDM;
     const html = msgs.map((m) => {
       const isMe = m.senderUid === state.user.uid;
       const t = m.createdAt ? new Date(m.createdAt).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : '';
-      const stTxt = m.status === 'sending' ? 'جاري الإرسال' : (m.status === 'failed' ? 'فشل — اضغط للإعادة' : t);
+      const stTxt = (m.status === 'pending' || m.status === 'sending') ? (state.online ? 'جاري الإرسال' : 'بانتظار النت') : (m.status === 'failed' ? 'فشل — اضغط للإعادة' : t);
       const replyHtml = m.replyTo && m.replyTo.text
         ? '<div class="msg-reply"><div class="rn">' + esc(m.replyTo.senderName || 'رسالة') + '</div><div class="rt">' + esc(m.replyTo.text) + '</div></div>'
         : '';
@@ -2327,11 +2550,13 @@
           }).join('') + '</div>'
         : '';
       return '<div class="msg-bubble ' + (isMe ? 'me ' : '') + (m.status === 'failed' ? 'failed' : '') + '" data-msgid="' + esc(m.id) + '">' +
-        (!isMe ? '<div class="msg-sender" style="color:' + senderColor(m.senderUid || m.senderCode) + '">' + esc(m.senderName || m.senderCode || 'عضو') + '</div>' : '') +
+        (!isMe && !isDM ? '<div class="msg-sender" style="color:' + senderColor(m.senderUid || m.senderCode) + '">' + esc(m.senderName || m.senderCode || 'عضو') + '</div>' : '') +
         replyHtml +
-        '<div class="msg-text">' + esc(m.text) + '</div>' +
+        renderMediaBubble(m, isMe) +
+        renderAudioBubble(m) +
+        (m.text ? '<div class="msg-text">' + esc(m.text) + '</div>' : '') +
         rxHtml +
-        '<div class="msg-foot">' + (pinnedId === m.id ? IC.pin + ' ' : '') + '<span>' + stTxt + '</span>' + (isMe ? (statusIcon[m.status] || '') : '') + '</div>' +
+        '<div class="msg-foot">' + (pinnedId === m.id ? IC.pin + ' ' : '') + (m.scheduledFrom ? '⏰ ' : '') + '<span>' + stTxt + '</span>' + (isMe ? msgTickHtml(m) : '') + '</div>' +
       '</div>';
     }).join('');
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
@@ -2339,6 +2564,22 @@
     if (nearBottom) box.scrollTop = box.scrollHeight;
 
     box.onclick = (e) => {
+      const sv = e.target.closest('[data-saveimg]');
+      if (sv) {
+        e.stopPropagation();
+        const mm = state.roomMessages.get(sv.dataset.saveimg);
+        const url = mm && ((mm.media && mm.media.url) || (mm.img && mm.img.data));
+        if (url) saveImageData(url);
+        return;
+      }
+      const oi = e.target.closest('[data-openimg]');
+      if (oi) { e.stopPropagation(); openImgViewer(oi.dataset.openimg); return; }
+      const ap = e.target.closest('[data-audplay]');
+      if (ap) { e.stopPropagation(); toggleAudioPlay(ap.dataset.audplay); return; }
+      const asp = e.target.closest('[data-audspd]');
+      if (asp) { e.stopPropagation(); cycleAudioSpeed(asp.dataset.audspd, asp); return; }
+      const ask = e.target.closest('[data-audseek]');
+      if (ask) { e.stopPropagation(); seekAudio(ask.dataset.audseek, e, ask); return; }
       const rx = e.target.closest('[data-react]');
       if (rx) { e.stopPropagation(); toggleMsgReaction(rx.dataset.rmsg, rx.dataset.react); return; }
       const fail = e.target.closest('.msg-bubble.failed');
@@ -2370,6 +2611,257 @@
 
   function showVersionInfo() {
     toast('إصدار تطبيق MENING الحالي: ' + APP_VERSION + ' (تحديثات: V1.1 ثم V1.1.1 ثم V2.0)');
+  }
+
+
+  /* ---------- Smart Images, View-Once & Privacy Screenshot Shield ---------- */
+  let pendingChatImgData = null;
+  let activeViewerImg = null;
+  let viewerActive = false;
+
+  function switchMediaTab(tab) {
+    state.mediaTab = tab === 'file' ? 'file' : 'link';
+    if ($('#mTabLink')) $('#mTabLink').classList.toggle('active', state.mediaTab === 'link');
+    if ($('#mTabFile')) $('#mTabFile').classList.toggle('active', state.mediaTab === 'file');
+    if ($('#mediaLinkPane')) $('#mediaLinkPane').style.display = state.mediaTab === 'link' ? 'block' : 'none';
+    if ($('#mediaFilePane')) $('#mediaFilePane').style.display = state.mediaTab === 'file' ? 'block' : 'none';
+  }
+
+  function pickChatImage() {
+    state.pendingMediaFile = null;
+    state.pendingMediaUrl = '';
+    state.pendingMediaKind = 'image';
+    if ($('#smartMediaUrl')) $('#smartMediaUrl').value = '';
+    if ($('#chatImgCaption')) $('#chatImgCaption').value = '';
+    if ($('#chatImgPrev')) { $('#chatImgPrev').src = ''; $('#chatImgPrev').style.display = 'none'; }
+    if ($('#chatVidPrev')) { $('#chatVidPrev').src = ''; $('#chatVidPrev').style.display = 'none'; }
+    if ($('#mediaUploadProg')) $('#mediaUploadProg').classList.remove('show');
+    if ($('#tgViewOnce')) $('#tgViewOnce').classList.remove('on');
+    if ($('#viewOnceRow')) $('#viewOnceRow').style.display = 'flex';
+    switchMediaTab('link');
+    openModal('photoSendModal');
+  }
+
+  function previewSmartUrl() {
+    const url = ($('#smartMediaUrl') ? $('#smartMediaUrl').value : '').trim();
+    const imgEl = $('#chatImgPrev');
+    const vidEl = $('#chatVidPrev');
+    if (!url || !/^https?:\/\//i.test(url)) {
+      if (imgEl) imgEl.style.display = 'none';
+      if (vidEl) vidEl.style.display = 'none';
+      state.pendingMediaUrl = '';
+      return;
+    }
+    state.pendingMediaUrl = url;
+    const isVid = isVideoUrl(url) || !!extractYouTubeId(url);
+    state.pendingMediaKind = isVid ? 'video' : 'image';
+    if ($('#viewOnceRow')) $('#viewOnceRow').style.display = isVid ? 'none' : 'flex';
+    if (isVid && !extractYouTubeId(url)) {
+      if (imgEl) imgEl.style.display = 'none';
+      if (vidEl) { vidEl.src = url; vidEl.style.display = 'inline-block'; }
+    } else if (!isVid) {
+      if (vidEl) vidEl.style.display = 'none';
+      if (imgEl) { imgEl.src = url; imgEl.style.display = 'inline-block'; }
+    } else {
+      if (imgEl) imgEl.style.display = 'none';
+      if (vidEl) vidEl.style.display = 'none';
+    }
+  }
+
+  function handleChatImageFile(file) {
+    if (!file) return;
+    state.pendingMediaFile = file;
+    const isVid = file.type.startsWith('video/');
+    state.pendingMediaKind = isVid ? 'video' : 'image';
+    if ($('#viewOnceRow')) $('#viewOnceRow').style.display = isVid ? 'none' : 'flex';
+    const objUrl = URL.createObjectURL(file);
+    if (isVid) {
+      if ($('#chatImgPrev')) $('#chatImgPrev').style.display = 'none';
+      if ($('#chatVidPrev')) { $('#chatVidPrev').src = objUrl; $('#chatVidPrev').style.display = 'inline-block'; }
+    } else {
+      if ($('#chatVidPrev')) $('#chatVidPrev').style.display = 'none';
+      if ($('#chatImgPrev')) { $('#chatImgPrev').src = objUrl; $('#chatImgPrev').style.display = 'inline-block'; }
+    }
+    switchMediaTab('file');
+  }
+
+  function toggleViewOnce() {
+    const tg = $('#tgViewOnce');
+    if (tg) tg.classList.toggle('on');
+  }
+
+  async function uploadToFirebaseStorage(file, folder) {
+    if (typeof firebase === 'undefined' || typeof firebase.storage !== 'function') {
+      throw new Error('Firebase Storage SDK not loaded');
+    }
+    const ext = (file.name && file.name.includes('.')) ? file.name.split('.').pop().slice(0, 8) : (file.type.startsWith('video/') ? 'mp4' : 'jpg');
+    const path = folder + '/' + genId('f') + '.' + ext;
+    const ref = firebase.storage().ref().child(path);
+    const task = ref.put(file);
+    const progWrap = $('#mediaUploadProg');
+    const progBar = $('#mediaUploadBar');
+    if (progWrap) progWrap.classList.add('show');
+    return await new Promise((resolve, reject) => {
+      task.on('state_changed',
+        (snap) => {
+          if (progBar && snap.totalBytes > 0) {
+            progBar.style.width = Math.round((snap.bytesTransferred / snap.totalBytes) * 100) + '%';
+          }
+        },
+        (err) => {
+          if (progWrap) progWrap.classList.remove('show');
+          reject(err);
+        },
+        async () => {
+          try {
+            const url = await task.snapshot.ref.getDownloadURL();
+            if (progWrap) progWrap.classList.remove('show');
+            resolve(url);
+          } catch (e) { reject(e); }
+        }
+      );
+    });
+  }
+
+  async function sendChatImage() {
+    const r = state.currentRoom;
+    if (!r) return;
+    const sendCheck = canUserSendInRoom(r);
+    if (!sendCheck.ok) { toast(sendCheck.reason); return; }
+
+    let finalUrl = '';
+    let isSmartLink = true;
+    const btn = $('#mediaSendBtn');
+
+    if (state.mediaTab === 'link') {
+      finalUrl = ($('#smartMediaUrl') ? $('#smartMediaUrl').value : '').trim();
+      if (!/^https?:\/\//i.test(finalUrl)) {
+        toast('أدخل رابط صورة أو فيديو صحيح يبدأ بـ https://');
+        return;
+      }
+      state.pendingMediaKind = (isVideoUrl(finalUrl) || extractYouTubeId(finalUrl)) ? 'video' : 'image';
+    } else {
+      if (!state.pendingMediaFile) {
+        toast('اختر صورة أو فيديو من الجهاز أولاً');
+        return;
+      }
+      if (!navigator.onLine) {
+        toast('يتطلب رفع الملفات اتصالاً بالإنترنت');
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = 'جاري الرفع...'; }
+      try {
+        finalUrl = await uploadToFirebaseStorage(state.pendingMediaFile, 'media/' + normCode(r.code));
+        isSmartLink = true;
+      } catch (err) {
+        console.warn('Storage upload failed:', err);
+        toast('تعذر الرفع إلى Firebase Storage — فعّل Storage في Firebase Console أو استخدم تبويب الرابط الذكي');
+        if (btn) { btn.disabled = false; btn.textContent = 'إرسال'; }
+        return;
+      }
+      if (btn) { btn.disabled = false; btn.textContent = 'إرسال'; }
+    }
+
+    const caption = ($('#chatImgCaption') ? $('#chatImgCaption').value : '').trim();
+    const viewOnce = state.pendingMediaKind === 'image' && $('#tgViewOnce') && $('#tgViewOnce').classList.contains('on');
+    const msgId = genId('med');
+    const msg = {
+      id: msgId,
+      text: caption,
+      senderUid: state.user.uid,
+      senderCode: normCode(state.user.code),
+      senderName: state.user.name || 'مستخدم',
+      senderPhoto: state.user.photo || null,
+      media: {
+        url: finalUrl,
+        kind: state.pendingMediaKind,
+        viewOnce: !!viewOnce,
+        viewedBy: [],
+        isSmartLink
+      },
+      deliveredTo: [],
+      readBy: [],
+      createdAt: Date.now()
+    };
+    state.pendingMediaFile = null;
+    state.pendingMediaUrl = '';
+    closeModal('photoSendModal');
+
+    await dispatchChatMessage(r, msg);
+  }
+
+  function saveImageData(dataUrl, name = 'MENING-photo.jpg') {
+    try {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('تم حفظ الصورة');
+    } catch (_) {
+      toast('تعذر حفظ الصورة');
+    }
+  }
+
+  function openImgViewer(msgId) {
+    const m = state.roomMessages.get(msgId);
+    const media = m && (m.media || (m.img && m.img.data ? { url: m.img.data, viewOnce: !!m.img.viewOnce, viewedBy: m.img.viewedBy || [] } : null));
+    if (!m || !media || !media.url) return;
+    const isVO = !!media.viewOnce;
+    const viewedBy = Array.isArray(media.viewedBy) ? media.viewedBy : [];
+    const isMe = m.senderUid === state.user.uid;
+    if (isVO && !isMe && viewedBy.includes(state.user.uid)) {
+      toast('تم فتح هذه الصورة مرة واحدة ولا يمكن عرضها مجدداً');
+      return;
+    }
+    activeViewerImg = { msgId, data: media.url, viewOnce: isVO };
+    viewerActive = true;
+    if ($('#imgViewerEl')) $('#imgViewerEl').src = media.url;
+    if ($('#imgViewerTitle')) $('#imgViewerTitle').textContent = isVO ? 'صورة تُعرض مرة واحدة · محمية' : 'عرض الصورة بجودتها الأصلية';
+    if ($('#imgViewerSaveBtn')) $('#imgViewerSaveBtn').style.display = isVO ? 'none' : 'inline-flex';
+    if ($('#imgViewerWatermark')) {
+      $('#imgViewerWatermark').style.display = isVO ? 'grid' : 'none';
+      $('#imgViewerWatermark').textContent = 'MENING · ' + (state.user.code || '');
+    }
+    if ($('#imgViewerBg')) $('#imgViewerBg').classList.add('show');
+
+    if (isVO && !isMe && state.currentRoom) {
+      const nextViewed = Array.from(new Set(viewedBy.concat(state.user.uid)));
+      if (m.media) {
+        m.media.viewedBy = nextViewed;
+        if (isSignedInCloud()) {
+          state.fbDb.collection('communities').doc(normCode(state.currentRoom.code))
+            .collection('messages').doc(msgId).update({ media: m.media }).catch(() => {});
+        }
+      } else if (m.img) {
+        m.img.viewedBy = nextViewed;
+        if (isSignedInCloud()) {
+          state.fbDb.collection('communities').doc(normCode(state.currentRoom.code))
+            .collection('messages').doc(msgId).update({ img: m.img }).catch(() => {});
+        }
+      }
+      renderRoomMessages();
+    }
+  }
+
+  function closeImgViewer() {
+    viewerActive = false;
+    activeViewerImg = null;
+    if ($('#imgViewerEl')) $('#imgViewerEl').src = '';
+    if ($('#imgViewerBg')) $('#imgViewerBg').classList.remove('show');
+    if ($('#privacyShield')) $('#privacyShield').classList.remove('show');
+  }
+
+  function downloadViewerImage() {
+    if (!activeViewerImg || activeViewerImg.viewOnce) return;
+    saveImageData(activeViewerImg.data, 'MENING-' + Date.now() + '.jpg');
+  }
+
+  function triggerPrivacyShield(on) {
+    const sh = $('#privacyShield');
+    if (!sh) return;
+    sh.classList.toggle('show', !!(on && viewerActive));
   }
 
   function openMsgContextMenu(msgId) {
@@ -2481,6 +2973,635 @@
     state.ctxMsgId = null;
   }
 
+
+  /* =====================================================================
+   * MENING V2.0 MODULES: Offline Outbox, DMs, Wallpapers, Voice, Scheduler
+   * ===================================================================== */
+
+  async function dispatchChatMessage(room, msg) {
+    if (!room || !msg) return;
+    const rc = normCode(room.code);
+    state.roomMessages.set(msg.id, { ...msg, status: navigator.onLine ? 'sending' : 'pending' });
+    saveRoomCache(rc);
+    renderRoomMessages();
+    const box = $('#roomChat');
+    if (box) box.scrollTop = box.scrollHeight;
+
+    if (!isSignedInCloud()) {
+      state.roomMessages.set(msg.id, { ...msg, status: 'failed' });
+      renderRoomMessages();
+      toast('سجّل دخولك لإرسال الرسائل السحابية');
+      return;
+    }
+    if (!navigator.onLine) {
+      state.offlineMsgQueue.push({ roomCode: rc, msg });
+      saveLocal();
+      toast('لا يوجد إنترنت — حُفظت في الانتظار وستُرسل تلقائياً عند عودة الشبكة');
+      return;
+    }
+    try {
+      await state.fbDb.collection('communities').doc(rc)
+        .collection('messages').doc(msg.id).set(msg);
+      state.roomMessages.set(msg.id, { ...msg, status: 'sent' });
+      saveRoomCache(rc);
+      renderRoomMessages();
+    } catch (e) {
+      console.warn('Message send failed:', e);
+      state.roomMessages.set(msg.id, { ...msg, status: 'pending' });
+      state.offlineMsgQueue.push({ roomCode: rc, msg });
+      saveLocal();
+      saveRoomCache(rc);
+      renderRoomMessages();
+      toast('حُفظت الرسالة في الانتظار وستُرسل عند توفر الاتصال');
+    }
+  }
+
+  /* ---------- 1-on-1 Direct Chats (DM) ---------- */
+  function getDmCode(uidA, uidB) {
+    const clean = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8).padEnd(8, 'X');
+    const pair = [clean(uidA), clean(uidB)].sort();
+    return 'DM' + pair[0] + pair[1];
+  }
+
+  function openNewDmModal() {
+    const list = $('#newDmContactsList');
+    if (list) {
+      if (!state.contacts.length) {
+        list.innerHTML = '<div style="text-align:center;color:var(--ink-3);font-size:13px;padding:16px">لا توجد جهات اتصال محفوظة — أدخل الرمز أعلاه</div>';
+      } else {
+        list.innerHTML = state.contacts.map((c) => (
+          '<div class="tg-row" style="cursor:pointer" data-dmid="' + c.id + '">' +
+            avatarMarkup(c, 'avatar-sm') +
+            '<div class="item-body"><div class="item-title">' + esc(c.name) + '</div><div class="item-meta">' + esc(c.code) + '</div></div>' +
+            '<span class="dm-badge">دردشة</span>' +
+          '</div>'
+        )).join('');
+        list.onclick = (e) => {
+          const row = e.target.closest('[data-dmid]');
+          if (row) { closeModal('newDmModal'); startDmWithContact(Number(row.dataset.dmid)); }
+        };
+      }
+    }
+    if ($('#newDmCode')) $('#newDmCode').value = '';
+    openModal('newDmModal');
+  }
+
+  async function startDmWithContact(cid) {
+    const c = state.contacts.find((x) => x.id === cid);
+    if (!c) return;
+    await openOrCreateDm({ uid: c.targetUid || '', code: normCode(c.code), name: c.name, photo: c.photo || null });
+  }
+
+  async function startDmByCode() {
+    const code = normCode($('#newDmCode') ? $('#newDmCode').value : '');
+    if (code.length < 4) { toast('أدخل رمزاً صحيحاً'); return; }
+    if (code === normCode(state.user.code)) { toast('لا يمكنك بدء محادثة مع نفسك'); return; }
+    closeModal('newDmModal');
+    const saved = findContact(code);
+    await openOrCreateDm({ uid: (saved && saved.targetUid) || '', code, name: (saved && saved.name) || code, photo: (saved && saved.photo) || null });
+  }
+
+  async function openOrCreateDm(target) {
+    if (!isSignedInCloud()) { toast('سجّل دخولك أولاً لبدء المحادثة'); return; }
+    let targetUid = target.uid || '';
+    let targetName = target.name || target.code;
+    let targetPhoto = target.photo || null;
+    if (!targetUid && target.code) {
+      try {
+        const dir = await state.fbDb.collection('codeDirectory').doc(normCode(target.code)).get();
+        if (dir.exists) {
+          const d = dir.data() || {};
+          targetUid = d.uid || '';
+          if (!target.name || target.name === target.code) targetName = d.name || target.code;
+          if (!targetPhoto) targetPhoto = d.photo || null;
+        }
+      } catch (_) {}
+    }
+    if (!targetUid) { toast('تعذر العثور على المستخدم بهذا الرمز'); return; }
+    if (targetUid === state.user.uid) { toast('لا يمكنك بدء محادثة مع نفسك'); return; }
+
+    const roomCode = getDmCode(state.user.uid, targetUid);
+    const ref = state.fbDb.collection('communities').doc(roomCode);
+    const mePeer = { uid: state.user.uid, code: normCode(state.user.code), name: state.user.name || 'مستخدم', photo: state.user.photo || null };
+    const otherPeer = { uid: targetUid, code: normCode(target.code), name: targetName, photo: targetPhoto };
+
+    try {
+      const snap = await ref.get();
+      if (!snap.exists) {
+        const docData = {
+          code: roomCode,
+          name: targetName,
+          description: '',
+          type: 'both',
+          approve: false,
+          isDM: true,
+          ownerUid: state.user.uid,
+          modUids: [targetUid],
+          memberUids: [state.user.uid, targetUid],
+          memberList: [mePeer, otherPeer],
+          dmPeers: [mePeer, otherPeer],
+          bannedUids: [],
+          mutedUids: [],
+          pendingUids: [],
+          pendingList: [],
+          permissions: { ...DEFAULT_PERMS },
+          wallpaper: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        await ref.set(docData);
+        if (!state.communities.some((x) => normCode(x.code) === roomCode)) {
+          state.communities.unshift(normCommunity(docData, roomCode));
+          scheduleCloudSave(true);
+          renderCommunities();
+        }
+      } else {
+        const d = snap.data() || {};
+        if (!state.communities.some((x) => normCode(x.code) === roomCode)) {
+          state.communities.unshift(normCommunity(d, roomCode));
+          scheduleCloudSave(true);
+          renderCommunities();
+        }
+      }
+      openRoom(roomCode);
+    } catch (e) {
+      console.warn('DM create/open error:', e);
+      toast('تعذر فتح المحادثة — تأكد من نشر firestore.rules V2.0');
+    }
+  }
+
+  /* ---------- Chat Wallpapers (For Me or For Everyone) ---------- */
+  const WALLPAPERS = [
+    { id: '', label: 'افتراضي', css: '' },
+    { id: 'linear-gradient(160deg,#ede7f6 0%,#f8f5fc 100%)', label: 'لافندر', css: 'linear-gradient(160deg,#ede7f6 0%,#f8f5fc 100%)' },
+    { id: 'linear-gradient(160deg,#e0f2fe 0%,#f0fdf4 100%)', label: 'نعناع', css: 'linear-gradient(160deg,#e0f2fe 0%,#f0fdf4 100%)' },
+    { id: 'linear-gradient(160deg,#fef3c7 0%,#fce7f3 100%)', label: 'غروب', css: 'linear-gradient(160deg,#fef3c7 0%,#fce7f3 100%)' },
+    { id: 'linear-gradient(160deg,#1e1b2e 0%,#2d2445 100%)', label: 'ليلي', css: 'linear-gradient(160deg,#1e1b2e 0%,#2d2445 100%)' },
+    { id: 'radial-gradient(circle at 2px 2px, rgba(124,92,191,0.14) 1px, transparent 0) 0 0/18px 18px, #f6f2ec', label: 'منقط', css: 'radial-gradient(circle at 2px 2px, rgba(124,92,191,0.14) 1px, transparent 0) 0 0/18px 18px, #f6f2ec' }
+  ];
+  let selectedWpValue = '';
+
+  function applyRoomWallpaper(roomCode, sharedWp) {
+    const box = $('#roomChat');
+    if (!box) return;
+    const nc = normCode(roomCode);
+    const localWp = (state.localWallpapers && state.localWallpapers[nc] !== undefined) ? state.localWallpapers[nc] : null;
+    const wp = localWp !== null ? localWp : (sharedWp || '');
+    if (!wp) {
+      box.style.background = '';
+      box.style.backgroundImage = '';
+    } else if (/^https?:\/\//i.test(wp)) {
+      box.style.background = '';
+      box.style.backgroundImage = 'url("' + wp.replace(/"/g, '') + '")';
+    } else {
+      box.style.background = wp;
+    }
+  }
+
+  function openWallpaperModal() {
+    const r = state.currentRoom;
+    if (!r) return;
+    const nc = normCode(r.code);
+    selectedWpValue = (state.localWallpapers && state.localWallpapers[nc] !== undefined) ? state.localWallpapers[nc] : (r.wallpaper || '');
+    const grid = $('#wpGrid');
+    if (grid) {
+      grid.innerHTML = WALLPAPERS.map((w) => (
+        '<div class="wp-swatch ' + (selectedWpValue === w.id ? 'active' : '') + '" style="background:' + (w.css || '#f3eee6') + '" data-wp="' + esc(w.id) + '"><span>' + esc(w.label) + '</span></div>'
+      )).join('');
+      grid.onclick = (e) => {
+        const sw = e.target.closest('[data-wp]');
+        if (!sw) return;
+        selectedWpValue = sw.dataset.wp;
+        if ($('#wpCustomUrl')) $('#wpCustomUrl').value = '';
+        $$('#wpGrid .wp-swatch').forEach((el) => el.classList.toggle('active', el === sw));
+      };
+    }
+    if ($('#wpCustomUrl')) $('#wpCustomUrl').value = /^https?:\/\//i.test(selectedWpValue) ? selectedWpValue : '';
+    const canAll = r.isDM || isRoomMod(r);
+    if ($('#wpAllBtn')) $('#wpAllBtn').style.display = canAll ? 'block' : 'none';
+    openModal('wallpaperModal');
+  }
+
+  async function applyWallpaper(scope) {
+    const r = state.currentRoom;
+    if (!r) return;
+    const nc = normCode(r.code);
+    const customUrl = ($('#wpCustomUrl') ? $('#wpCustomUrl').value : '').trim();
+    const wpVal = customUrl ? customUrl : selectedWpValue;
+    if (customUrl && !/^https?:\/\//i.test(customUrl)) {
+      toast('أدخل رابط صورة صحيح يبدأ بـ https://');
+      return;
+    }
+    closeModal('wallpaperModal');
+    if (scope === 'all') {
+      if (!isSignedInCloud()) { toast('يتطلب اتصالاً بالإنترنت لتحديث الخلفية للجميع'); return; }
+      try {
+        await state.fbDb.collection('communities').doc(nc).update({ wallpaper: wpVal, updatedAt: Date.now() });
+        r.wallpaper = wpVal;
+        if (state.localWallpapers) delete state.localWallpapers[nc];
+        saveLocal();
+        applyRoomWallpaper(nc, wpVal);
+        toast('تم تحديث الخلفية للجميع في المحادثة');
+      } catch (_) {
+        toast('تعذر تحديث الخلفية للجميع');
+      }
+    } else {
+      if (!state.localWallpapers) state.localWallpapers = {};
+      state.localWallpapers[nc] = wpVal;
+      saveLocal();
+      applyRoomWallpaper(nc, r.wallpaper || '');
+      toast('تم تغيير الخلفية لك فقط');
+    }
+  }
+
+  /* ---------- Professional Voice Recording & Custom Audio Player ---------- */
+  let vRec = null;
+  let vRecChunks = [];
+  let vRecStream = null;
+  let vRecTimer = null;
+  let vRecStartAt = 0;
+  let vRecElapsed = 0;
+  let vRecPaused = false;
+  let activeAudioEl = null;
+  let activeAudioId = null;
+  const audioSpeedMap = {};
+
+  function setRecUI(recording) {
+    if ($('#voiceRecBar')) $('#voiceRecBar').classList.toggle('show', recording);
+    if ($('#msgInput')) $('#msgInput').style.display = recording ? 'none' : '';
+    if ($('#voiceRecBtn')) $('#voiceRecBtn').style.display = recording ? 'none' : '';
+    if ($('#recDot')) $('#recDot').classList.remove('paused');
+    if ($('#recWave')) $('#recWave').classList.remove('paused');
+  }
+
+  async function startVoiceRec() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('التسجيل الصوتي غير مدعوم على هذا المتصفح');
+      return;
+    }
+    const r = state.currentRoom;
+    if (!r) return;
+    const sendCheck = canUserSendInRoom(r);
+    if (!sendCheck.ok) { toast(sendCheck.reason); return; }
+
+    try {
+      vRecStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+      vRec = mime ? new MediaRecorder(vRecStream, { mimeType: mime }) : new MediaRecorder(vRecStream);
+      vRecChunks = [];
+      vRecElapsed = 0;
+      vRecPaused = false;
+      vRecStartAt = Date.now();
+      vRec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) vRecChunks.push(ev.data); };
+      vRec.start(250);
+      setRecUI(true);
+      if ($('#recTimer')) $('#recTimer').textContent = '00:00';
+      vRecTimer = setInterval(() => {
+        if (!vRecPaused && $('#recTimer')) {
+          const total = vRecElapsed + (Date.now() - vRecStartAt) / 1000;
+          $('#recTimer').textContent = fmtAudioTime(total);
+        }
+      }, 250);
+    } catch (_) {
+      toast('تعذر الوصول إلى الميكروفون');
+    }
+  }
+
+  function togglePauseVoiceRec() {
+    if (!vRec) return;
+    if (vRecPaused) {
+      try { vRec.resume(); } catch (_) {}
+      vRecPaused = false;
+      vRecStartAt = Date.now();
+    } else {
+      try { vRec.pause(); } catch (_) {}
+      vRecElapsed += (Date.now() - vRecStartAt) / 1000;
+      vRecPaused = true;
+    }
+    if ($('#recDot')) $('#recDot').classList.toggle('paused', vRecPaused);
+    if ($('#recWave')) $('#recWave').classList.toggle('paused', vRecPaused);
+  }
+
+  function cancelVoiceRec(silent = false) {
+    if (vRecTimer) { clearInterval(vRecTimer); vRecTimer = null; }
+    if (vRec) {
+      try { vRec.ondataavailable = null; vRec.onstop = null; if (vRec.state !== 'inactive') vRec.stop(); } catch (_) {}
+      vRec = null;
+    }
+    if (vRecStream) { vRecStream.getTracks().forEach((t) => t.stop()); vRecStream = null; }
+    vRecChunks = [];
+    vRecPaused = false;
+    setRecUI(false);
+    if (!silent) toast('تم إلغاء التسجيل الصوتي');
+  }
+
+  function sendVoiceRec() {
+    if (!vRec) return;
+    const r = state.currentRoom;
+    const dur = Math.max(1, Math.round(vRecElapsed + (vRecPaused ? 0 : (Date.now() - vRecStartAt) / 1000)));
+    const rec = vRec;
+    if (vRecTimer) { clearInterval(vRecTimer); vRecTimer = null; }
+    rec.onstop = async () => {
+      const blob = new Blob(vRecChunks, { type: rec.mimeType || 'audio/webm' });
+      if (vRecStream) { vRecStream.getTracks().forEach((t) => t.stop()); vRecStream = null; }
+      vRec = null; vRecChunks = []; vRecPaused = false;
+      setRecUI(false);
+      if (!r || blob.size < 200) return;
+
+      let audioData = '';
+      if (navigator.onLine && typeof firebase !== 'undefined' && typeof firebase.storage === 'function') {
+        try {
+          const f = new File([blob], genId('voice') + '.webm', { type: blob.type || 'audio/webm' });
+          audioData = await uploadToFirebaseStorage(f, 'audio/' + normCode(r.code));
+        } catch (_) {}
+      }
+      if (!audioData) {
+        if (blob.size > 450000) {
+          toast('التسجيل كبير جداً — فعّل Firebase Storage لرفع الصوتيات الطويلة');
+          return;
+        }
+        audioData = await new Promise((res) => {
+          const rd = new FileReader();
+          rd.onload = () => res(rd.result);
+          rd.readAsDataURL(blob);
+        });
+      }
+      const msg = {
+        id: genId('aud'),
+        text: '',
+        senderUid: state.user.uid,
+        senderCode: normCode(state.user.code),
+        senderName: state.user.name || 'مستخدم',
+        senderPhoto: state.user.photo || null,
+        audio: { data: audioData, duration: dur },
+        deliveredTo: [],
+        readBy: [],
+        createdAt: Date.now()
+      };
+      await dispatchChatMessage(r, msg);
+    };
+    try { rec.stop(); } catch (_) { cancelVoiceRec(true); }
+  }
+
+  function onSendBtnClick() {
+    if (vRec) sendVoiceRec();
+    else sendMsg();
+  }
+
+  function toggleAudioPlay(msgId) {
+    const m = state.roomMessages.get(msgId);
+    if (!m || !m.audio || !m.audio.data) return;
+    if (activeAudioId === msgId && activeAudioEl) {
+      if (activeAudioEl.paused) { activeAudioEl.play().catch(() => {}); }
+      else { activeAudioEl.pause(); }
+      return;
+    }
+    if (activeAudioEl) { try { activeAudioEl.pause(); } catch (_) {} }
+    activeAudioEl = new Audio(m.audio.data);
+    activeAudioId = msgId;
+    activeAudioEl.playbackRate = audioSpeedMap[msgId] || 1;
+    activeAudioEl.ontimeupdate = () => {
+      const tEl = document.getElementById('audTime_' + msgId);
+      if (tEl && activeAudioEl) tEl.textContent = fmtAudioTime(activeAudioEl.currentTime);
+      const track = document.querySelector('[data-audseek="' + msgId + '"]');
+      if (track && activeAudioEl && activeAudioEl.duration > 0) {
+        const pct = activeAudioEl.currentTime / activeAudioEl.duration;
+        const bars = track.querySelectorAll('i');
+        bars.forEach((b, idx) => b.classList.toggle('on', idx / bars.length <= pct));
+      }
+    };
+    activeAudioEl.onended = () => {
+      const btn = document.querySelector('[data-audplay="' + msgId + '"]');
+      if (btn) btn.innerHTML = '<svg class="ic ic-xs" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5v14l11-7z"/></svg>';
+    };
+    activeAudioEl.onplay = () => {
+      const btn = document.querySelector('[data-audplay="' + msgId + '"]');
+      if (btn) btn.innerHTML = '<svg class="ic ic-xs" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+    };
+    activeAudioEl.onpause = () => {
+      const btn = document.querySelector('[data-audplay="' + msgId + '"]');
+      if (btn) btn.innerHTML = '<svg class="ic ic-xs" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5v14l11-7z"/></svg>';
+    };
+    activeAudioEl.play().catch(() => toast('تعذر تشغيل المقطع الصوتي'));
+  }
+
+  function cycleAudioSpeed(msgId, btn) {
+    const cur = audioSpeedMap[msgId] || 1;
+    const next = cur === 1 ? 1.5 : (cur === 1.5 ? 2 : 1);
+    audioSpeedMap[msgId] = next;
+    if (btn) btn.textContent = next + '×';
+    if (activeAudioId === msgId && activeAudioEl) activeAudioEl.playbackRate = next;
+  }
+
+  function seekAudio(msgId, ev, trackEl) {
+    if (activeAudioId !== msgId || !activeAudioEl || !activeAudioEl.duration) return;
+    const rect = trackEl.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    activeAudioEl.currentTime = pct * activeAudioEl.duration;
+  }
+
+  /* ---------- Scheduled Messages (Create / Edit / Delete / Auto-Dispatch) ---------- */
+  function toLocalDateTimeInput(ts) {
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function openScheduleModal(editId = null) {
+    const r = state.currentRoom;
+    if (!r) return;
+    state.editingSchedId = editId;
+    if (editId) {
+      const item = (state.scheduledMsgs || []).find((s) => s.id === editId);
+      if (!item) return;
+      if ($('#schedModalTitle')) $('#schedModalTitle').textContent = 'تعديل رسالة مجدولة';
+      if ($('#schedText')) $('#schedText').value = item.text || '';
+      if ($('#schedMediaUrl')) $('#schedMediaUrl').value = (item.media && item.media.url) || '';
+      if ($('#schedDateTime')) $('#schedDateTime').value = toLocalDateTimeInput(item.scheduledAt);
+    } else {
+      if ($('#schedModalTitle')) $('#schedModalTitle').textContent = 'جدولة رسالة';
+      if ($('#schedText')) $('#schedText').value = ($('#msgInput') ? $('#msgInput').value : '').trim();
+      if ($('#schedMediaUrl')) $('#schedMediaUrl').value = '';
+      if ($('#schedDateTime')) $('#schedDateTime').value = toLocalDateTimeInput(Date.now() + 10 * 60 * 1000);
+    }
+    openModal('scheduleModal');
+  }
+
+  function setSchedPreset(preset) {
+    let ts = Date.now() + 5 * 60 * 1000;
+    if (preset === 'tmrw') {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      d.setHours(9, 0, 0, 0);
+      ts = d.getTime();
+    } else {
+      ts = Date.now() + Number(preset) * 60 * 1000;
+    }
+    if ($('#schedDateTime')) $('#schedDateTime').value = toLocalDateTimeInput(ts);
+  }
+
+  function saveScheduledMsg() {
+    const r = state.currentRoom;
+    if (!r) return;
+    const text = ($('#schedText') ? $('#schedText').value : '').trim();
+    const mediaUrl = ($('#schedMediaUrl') ? $('#schedMediaUrl').value : '').trim();
+    const dtVal = $('#schedDateTime') ? $('#schedDateTime').value : '';
+    if (!text && !mediaUrl) { toast('اكتب نص الرسالة أو أضف رابطاً ذكياً'); return; }
+    if (mediaUrl && !/^https?:\/\//i.test(mediaUrl)) { toast('رابط الوسائط يجب أن يبدأ بـ https://'); return; }
+    const scheduledAt = dtVal ? new Date(dtVal).getTime() : 0;
+    if (!scheduledAt || scheduledAt <= Date.now() + 5000) { toast('اختر وقتاً في المستقبل'); return; }
+
+    const rc = normCode(r.code);
+    const media = mediaUrl ? { url: mediaUrl, kind: (isVideoUrl(mediaUrl) || extractYouTubeId(mediaUrl)) ? 'video' : 'image', viewOnce: false, viewedBy: [], isSmartLink: true } : null;
+
+    if (state.editingSchedId) {
+      const idx = state.scheduledMsgs.findIndex((s) => s.id === state.editingSchedId);
+      if (idx >= 0) {
+        state.scheduledMsgs[idx] = { ...state.scheduledMsgs[idx], text, media, scheduledAt, updatedAt: Date.now() };
+        const upd = state.scheduledMsgs[idx];
+        if (isSignedInCloud()) {
+          state.fbDb.collection('communities').doc(rc).collection('scheduled').doc(upd.id).set(upd).catch(() => {});
+        }
+      }
+      state.editingSchedId = null;
+      toast('تم تعديل الرسالة المجدولة');
+    } else {
+      const item = {
+        id: genId('sch'),
+        roomCode: rc,
+        senderUid: state.user.uid,
+        senderCode: normCode(state.user.code),
+        senderName: state.user.name || 'مستخدم',
+        senderPhoto: state.user.photo || null,
+        text,
+        media,
+        scheduledAt,
+        createdAt: Date.now()
+      };
+      state.scheduledMsgs.push(item);
+      if (isSignedInCloud()) {
+        state.fbDb.collection('communities').doc(rc).collection('scheduled').doc(item.id).set(item).catch(() => {});
+      }
+      if ($('#msgInput')) $('#msgInput').value = '';
+      toast('تمت جدولة الرسالة بنجاح');
+    }
+    saveLocal();
+    renderSchedStrip();
+    closeModal('scheduleModal');
+  }
+
+  function renderSchedStrip() {
+    const strip = $('#schedStrip');
+    const txt = $('#schedStripText');
+    if (!strip || !state.currentRoom) return;
+    const rc = normCode(state.currentRoom.code);
+    const items = (state.scheduledMsgs || []).filter((s) => normCode(s.roomCode) === rc);
+    if (items.length > 0) {
+      strip.classList.add('show');
+      if (txt) txt.textContent = '⏰ ' + items.length + (items.length === 1 ? ' رسالة مجدولة' : ' رسائل مجدولة');
+    } else {
+      strip.classList.remove('show');
+    }
+  }
+
+  function openSchedListModal() {
+    const r = state.currentRoom;
+    const body = $('#schedListBody');
+    if (!r || !body) return;
+    const rc = normCode(r.code);
+    const items = (state.scheduledMsgs || [])
+      .filter((s) => normCode(s.roomCode) === rc)
+      .sort((a, b) => a.scheduledAt - b.scheduledAt);
+    if (!items.length) {
+      body.innerHTML = '<div style="text-align:center;color:var(--ink-3);padding:18px;font-size:13px">لا توجد رسائل مجدولة في هذه المحادثة</div>';
+    } else {
+      body.innerHTML = items.map((s) => (
+        '<div class="sched-row">' +
+          '<div class="sched-row-top"><span>⏰ ' + new Date(s.scheduledAt).toLocaleString('ar-SA', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '</span></div>' +
+          '<div class="sched-row-txt">' + esc(s.text || (s.media ? s.media.url : '')) + '</div>' +
+          '<div class="sched-row-acts">' +
+            '<button type="button" class="btn-soft" style="padding:5px 10px;font-size:12px" onclick="MENING.sendScheduledNow(\'' + esc(s.id) + '\')">إرسال الآن</button>' +
+            '<button type="button" class="btn-soft" style="padding:5px 10px;font-size:12px" onclick="MENING.editScheduledMsg(\'' + esc(s.id) + '\')">تعديل</button>' +
+            '<button type="button" class="btn-danger" style="padding:5px 10px;font-size:12px" onclick="MENING.deleteScheduledMsg(\'' + esc(s.id) + '\')">حذف</button>' +
+          '</div>' +
+        '</div>'
+      )).join('');
+    }
+    openModal('schedListModal');
+  }
+
+  function editScheduledMsg(id) {
+    closeModal('schedListModal');
+    openScheduleModal(id);
+  }
+
+  function deleteScheduledMsg(id) {
+    const item = (state.scheduledMsgs || []).find((s) => s.id === id);
+    state.scheduledMsgs = (state.scheduledMsgs || []).filter((s) => s.id !== id);
+    if (item && isSignedInCloud()) {
+      state.fbDb.collection('communities').doc(normCode(item.roomCode)).collection('scheduled').doc(id).delete().catch(() => {});
+    }
+    saveLocal();
+    renderSchedStrip();
+    openSchedListModal();
+    toast('تم حذف الرسالة المجدولة');
+  }
+
+  async function sendScheduledNow(id) {
+    const item = (state.scheduledMsgs || []).find((s) => s.id === id);
+    if (!item) return;
+    await fireScheduledItem(item);
+    openSchedListModal();
+  }
+
+  async function fireScheduledItem(item) {
+    const rc = normCode(item.roomCode);
+    const msg = {
+      id: genId('msg'),
+      text: item.text || '',
+      senderUid: state.user.uid,
+      senderCode: normCode(state.user.code),
+      senderName: state.user.name || 'مستخدم',
+      senderPhoto: state.user.photo || null,
+      media: item.media || null,
+      scheduledFrom: item.id,
+      deliveredTo: [],
+      readBy: [],
+      createdAt: Date.now()
+    };
+    state.scheduledMsgs = (state.scheduledMsgs || []).filter((s) => s.id !== item.id);
+    saveLocal();
+    renderSchedStrip();
+    if (isSignedInCloud()) {
+      try {
+        await state.fbDb.collection('communities').doc(rc).collection('messages').doc(msg.id).set(msg);
+        state.fbDb.collection('communities').doc(rc).collection('scheduled').doc(item.id).delete().catch(() => {});
+        if (state.currentRoom && normCode(state.currentRoom.code) === rc) {
+          state.roomMessages.set(msg.id, { ...msg, status: 'sent' });
+          saveRoomCache(rc);
+          renderRoomMessages();
+        }
+        toast('تم إرسال الرسالة المجدولة');
+      } catch (_) {
+        state.offlineMsgQueue.push({ roomCode: rc, msg });
+        saveLocal();
+      }
+    } else {
+      state.offlineMsgQueue.push({ roomCode: rc, msg });
+      saveLocal();
+    }
+  }
+
+  async function checkScheduledMsgs() {
+    if (!state.user.uid || !Array.isArray(state.scheduledMsgs) || !state.scheduledMsgs.length) return;
+    const now = Date.now();
+    const due = state.scheduledMsgs.filter((s) => s.scheduledAt <= now);
+    for (const item of due) {
+      await fireScheduledItem(item);
+    }
+  }
+
+
   async function sendMsg() {
     const r = state.currentRoom;
     if (!r) return;
@@ -2526,32 +3647,9 @@
     updateReplyBar();
     state.lastMsgSentAt[normCode(r.code)] = Date.now();
 
-    // Optimistic UI with 'sending' status
-    state.roomMessages.set(msgId, { ...msg, status: 'sending' });
-    renderRoomMessages();
-    const box = $('#roomChat');
-    if (box) box.scrollTop = box.scrollHeight;
-
-    if (!isSignedInCloud()) {
-      state.roomMessages.set(msgId, { ...msg, status: 'failed' });
-      renderRoomMessages();
-      toast('سجّل دخولك لإرسال رسائل محفوظة في المجتمع');
-      return;
-    }
-
-    try {
-      await state.fbDb.collection('communities').doc(normCode(r.code))
-        .collection('messages').doc(msgId).set(msg);
-      state.roomMessages.set(msgId, { ...msg, status: 'sent' });
-      renderRoomMessages();
-    } catch (e) {
-      console.warn('Message send failed:', e);
-      state.roomMessages.set(msgId, { ...msg, status: 'failed' });
-      state.offlineMsgQueue.push({ roomCode: normCode(r.code), msg });
-      saveLocal();
-      renderRoomMessages();
-      toast('فشل إرسال الرسالة — ستُعاد المحاولة عند عودة الإنترنت');
-    }
+    msg.deliveredTo = [];
+    msg.readBy = [];
+    await dispatchChatMessage(r, msg);
   }
 
   async function retryMessage(msgId) {
@@ -3577,6 +4675,29 @@
       });
     });
 
+    const cImgInp = $('#chatImgInput');
+    if (cImgInp) {
+      cImgInp.addEventListener('change', (e) => {
+        handleChatImageFile(e.target.files && e.target.files[0]);
+        e.target.value = '';
+      });
+    }
+    window.addEventListener('blur', () => triggerPrivacyShield(true));
+    window.addEventListener('focus', () => triggerPrivacyShield(false));
+    document.addEventListener('visibilitychange', () => {
+      triggerPrivacyShield(document.visibilityState !== 'visible');
+    });
+    window.addEventListener('keydown', (e) => {
+      if (!viewerActive) return;
+      if (e.key === 'PrintScreen' || (e.metaKey && e.shiftKey && ['3','4','5'].includes(e.key)) || ((e.ctrlKey || e.metaKey) && ['s','S','p','P'].includes(e.key))) {
+        e.preventDefault();
+        triggerPrivacyShield(true);
+        try { navigator.clipboard.writeText(''); } catch (_) {}
+        toast('التقاط الشاشة أو الحفظ محمي داخل العارض');
+        setTimeout(() => triggerPrivacyShield(false), 1800);
+      }
+    });
+
     // Photo input
     const pInp = $('#photoInput');
     if (pInp) {
@@ -3596,6 +4717,7 @@
       $('#netBanner').classList.remove('show');
       syncPresenceAndIncoming();
       flushOfflineMessages();
+      checkScheduledMsgs();
     });
     window.addEventListener('offline', () => {
       state.online = false;
@@ -3614,6 +4736,9 @@
     document.addEventListener('click', () => requestNotifPermission(), { once: true });
 
     window.addEventListener('pagehide', () => cleanupPresence());
+
+    // Check scheduled messages every 15 seconds while app is open
+    setInterval(() => { if (navigator.onLine) checkScheduledMsgs(); }, 15000);
 
     // Service Worker Registration
     if ('serviceWorker' in navigator) {
@@ -3680,7 +4805,13 @@
     togglePrivacyKey, deleteSingleCommunity, deleteAllHistory, deleteAllContacts, deleteAllCommunities, deleteAllAccountData,
     toggleDark: () => { state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark'; applyPrefs(); scheduleCloudSave(); },
     togglePrefKey: (k) => { state.prefs[k] = state.prefs[k] === false ? true : false; applyPrefs(); scheduleCloudSave(); },
-    closeCtx, closeIosPicker, showVersionInfo, toggleMsgReaction, openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,
+    closeCtx, closeIosPicker, showVersionInfo, toggleMsgReaction,
+    pickChatImage, switchMediaTab, previewSmartUrl, toggleViewOnce, sendChatImage, closeImgViewer, downloadViewerImage,
+    setChatFilter, openNewDmModal, startDmByCode, startDmWithContact,
+    openWallpaperModal, applyWallpaper,
+    startVoiceRec, togglePauseVoiceRec, cancelVoiceRec, sendVoiceRec, onSendBtnClick,
+    openScheduleModal, setSchedPreset, saveScheduledMsg, openSchedListModal, editScheduledMsg, deleteScheduledMsg, sendScheduledNow,
+    openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,
     // Test helpers (read-only / deterministic unit verification)
     _state: state,
     _normCode: normCode,
