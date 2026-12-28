@@ -1031,13 +1031,25 @@
   }
 
   function go(screenName) {
+    const prev = state.currentScreen;
     state.currentScreen = screenName;
-    $$('.screen').forEach((s) => s.classList.remove('active'));
+    const isFull = ['room', 'com-admin', 'call', 'incoming'].includes(screenName);
+    $$('.screen').forEach((s) => {
+      if (s.id === 's-' + prev && prev !== screenName) {
+        s.classList.remove('active');
+        s.classList.add('leaving');
+        setTimeout(() => s.classList.remove('leaving'), 360);
+      } else if (s.id !== 's-' + screenName) {
+        s.classList.remove('active', 'leaving');
+      }
+    });
     const target = $('#s-' + screenName);
-    if (target) target.classList.add('active');
+    if (target) {
+      target.classList.remove('leaving');
+      target.classList.add('active');
+    }
     $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.s === screenName));
-    const isFull = ['room', 'call', 'incoming'].includes(screenName);
-    $('#tabs').classList.toggle('hide', isFull);
+    if ($('#tabs')) $('#tabs').classList.toggle('hide', isFull);
   }
 
   function applyPrefs() {
@@ -2028,7 +2040,7 @@
     const list = $('#msgCtxItems');
     if (list) list.innerHTML = items.join('');
     const bg = $('#msgCtxSheetBg');
-    if (bg) bg.classList.add('open');
+    if (bg) bg.classList.add('show');
     if (list) {
       list.onclick = (e) => {
         const btn = e.target.closest('[data-mact]');
@@ -2071,7 +2083,7 @@
 
   function closeMsgCtx() {
     const bg = $('#msgCtxSheetBg');
-    if (bg) bg.classList.remove('open');
+    if (bg) bg.classList.remove('show');
     state.ctxMsgId = null;
   }
 
