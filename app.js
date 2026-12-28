@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V2.0';
+  const APP_VERSION = 'V2.1';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -333,13 +333,15 @@
   function loadLocalFor(uid) {
     if (!uid) return null;
     try {
-      const raw = localStorage.getItem(storageKey(uid));
+      const key = storageKey(uid);
+      const raw = localStorage.getItem(key);
       if (raw) {
         const parsed = JSON.parse(raw);
-        // STRICT UID OWNERSHIP CHECK: never load cached data belonging to a different UID!
         if (parsed && typeof parsed === 'object' && parsed.user && parsed.user.uid === uid) {
           return parsed;
         }
+        // Corrupted or mismatched UID record — purge immediately to prevent account bleed!
+        localStorage.removeItem(key);
       }
     } catch (_) {}
     return null;
@@ -377,6 +379,10 @@
   function saveLocal() {
     try {
       if (!state.user.uid) return;
+      if (state.fbAuth && state.fbAuth.currentUser && state.user.uid !== state.fbAuth.currentUser.uid) {
+        console.warn('MENING: Blocked cross-account saveLocal mismatch');
+        return;
+      }
       const uid = state.user.uid;
       const payload = {
         user: state.user,
@@ -519,8 +525,12 @@
       communities: state.communities.slice(0, 200).map((c) => ({
         code: normCode(c.code),
         name: c.name || ('مجتمع ' + c.code),
+        description: c.description || '',
         type: c.type || 'both',
         approve: !!c.approve,
+        isDM: !!c.isDM,
+        dmPeers: Array.isArray(c.dmPeers) ? c.dmPeers : [],
+        wallpaper: c.wallpaper || '',
         ownerUid: c.ownerUid || '',
         ownerCode: normCode(c.ownerCode || ''),
         memberCount: (c.memberUids && c.memberUids.length) || c.memberCount || 1,
@@ -649,9 +659,9 @@
   }
 
   /* ---------- Google / Email Auth Loading (NEVER leaks or overwrites!) ---------- */
-  async function handleAuthenticatedUser(fu, showWelcome) {
+  async function handleAuthenticatedUser(fu, showWelcome, forceFresh = false) {
     if (!fu || !fu.uid) return;
-    if (state.authLoading && state.user.uid === fu.uid) return;
+    if (!forceFresh && state.authLoading && state.user.uid === fu.uid) return;
     const myEpoch = ++state.authEpoch;
     // CRITICAL: Reset FIRST, then set authLoading/syncing so resetAccountState() cannot clear the lock!
     purgeLegacyKeys();
@@ -664,8 +674,8 @@
       const uid = fu.uid;
       const provider = (fu.providerData || []).some((p) => (p.providerId || '').includes('google')) ? 'google' : 'email';
 
-      // Start from local cache for this specific UID first
-      const cached = loadLocalFor(uid);
+      // On manual sign-in / account switch, ignore local cache first so fresh cloud identity ALWAYS wins!
+      const cached = forceFresh ? null : loadLocalFor(uid);
       if (cached && cached.user && cached.user.uid === uid) {
         state.user = {
           ...state.user,
@@ -764,6 +774,7 @@
       publishCodeDirectory(state.user.code);
       syncPresenceAndIncoming();
       syncJoinedCommunitiesList();
+      checkScheduledMsgs();
       if (showWelcome) toast('مرحبًا ' + state.user.name);
     } finally {
       if (myEpoch === state.authEpoch) {
@@ -987,10 +998,14 @@
     const prov = new firebase.auth.GoogleAuthProvider();
     prov.setCustomParameters({ prompt: 'select_account' });
     try {
+      if (auth.currentUser) {
+        resetAccountState();
+        try { await auth.signOut(); } catch (_) {}
+      }
       const res = await auth.signInWithPopup(prov);
       closeModal('signingModal');
       if (state.signingCancelled) { await auth.signOut(); return; }
-      if (res && res.user) await handleAuthenticatedUser(res.user, true);
+      if (res && res.user) await handleAuthenticatedUser(res.user, true, true);
     } catch (e) {
       closeModal('signingModal');
       if (e && (e.code === 'auth/popup-blocked')) {
@@ -1036,6 +1051,10 @@
     state.signingCancelled = false;
     openModal('signingModal');
     try {
+      if (auth.currentUser) {
+        resetAccountState();
+        try { await auth.signOut(); } catch (_) {}
+      }
       let res;
       if (state.emailMode === 'register') {
         res = await auth.createUserWithEmailAndPassword(email, pass);
@@ -1046,7 +1065,7 @@
       closeModal('signingModal');
       closeModal('emailModal');
       if (state.signingCancelled) { await auth.signOut(); return; }
-      if (res && res.user) await handleAuthenticatedUser(res.user, true);
+      if (res && res.user) await handleAuthenticatedUser(res.user, true, true);
     } catch (e) {
       closeModal('signingModal');
       if (!state.signingCancelled) toast(authErrorText(e));
@@ -1115,26 +1134,36 @@
 
   async function logout() {
     state.signingCancelled = true;
+    state.authEpoch++;
+    clearTimeout(state.cloudTimer);
     if (state.activeCall) endCall(true, true);
     if (state.comActive) leaveCommunityCall();
     if (state.currentRoom) closeRoom();
     cleanupPresence();
     releaseWakeLock();
+    if (state.fbAuth) {
+      try { await state.fbAuth.signOut(); } catch (_) {}
+    }
     resetAccountState();
     purgeLegacyKeys();
-    try { localStorage.removeItem('mening_last_uid'); } catch (_) {}
+    try {
+      localStorage.removeItem('mening_last_uid');
+      localStorage.removeItem('mening_guest_uid');
+      sessionStorage.clear();
+    } catch (_) {}
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch (_) {}
     applyUserUI();
     renderContacts();
     renderHistory();
     renderCommunities();
-    try { sessionStorage.removeItem('mening_sid'); } catch (_) {}
     state.sessionId = genId('sid');
-    state.authEpoch++;
-    if (state.fbAuth) {
-      try { await state.fbAuth.signOut(); } catch (_) {}
-    }
-    // Hard reload guarantees 100% clean JS memory, listeners, and WebRTC state
-    try { window.location.replace(window.location.pathname + '?v=104'); } catch (_) {
+    // Force full uncached reload so zero old JS state or Service Worker account data survives
+    try { window.location.replace(window.location.pathname + '?v=210&t=' + Date.now()); } catch (_) {
       $('#tabs').classList.add('hide');
       const lg = $('#login');
       lg.style.display = 'flex';
@@ -2627,6 +2656,19 @@
     if ($('#mediaFilePane')) $('#mediaFilePane').style.display = state.mediaTab === 'file' ? 'block' : 'none';
   }
 
+  function saveImgbbKey() {
+    const k = ($('#imgbbKeyInput') ? $('#imgbbKeyInput').value : '').trim();
+    try {
+      if (k) localStorage.setItem('mening_imgbb_key', k);
+      else localStorage.removeItem('mening_imgbb_key');
+    } catch (_) {}
+    toast(k ? 'تم حفظ مفتاح ImgBB — ستُحوّل الصور لروابط خارجية تلقائياً دون تخزين' : 'تم مسح المفتاح');
+  }
+
+  function getImgbbKey() {
+    try { return (localStorage.getItem('mening_imgbb_key') || '').trim(); } catch (_) { return ''; }
+  }
+
   function pickChatImage() {
     state.pendingMediaFile = null;
     state.pendingMediaUrl = '';
@@ -2638,7 +2680,8 @@
     if ($('#mediaUploadProg')) $('#mediaUploadProg').classList.remove('show');
     if ($('#tgViewOnce')) $('#tgViewOnce').classList.remove('on');
     if ($('#viewOnceRow')) $('#viewOnceRow').style.display = 'flex';
-    switchMediaTab('link');
+    if ($('#imgbbKeyInput')) $('#imgbbKeyInput').value = getImgbbKey();
+    switchMediaTab('file');
     openModal('photoSendModal');
   }
 
@@ -2749,17 +2792,54 @@
         toast('يتطلب رفع الملفات اتصالاً بالإنترنت');
         return;
       }
-      if (btn) { btn.disabled = true; btn.textContent = 'جاري الرفع...'; }
-      try {
-        finalUrl = await uploadToFirebaseStorage(state.pendingMediaFile, 'media/' + normCode(r.code));
-        isSmartLink = true;
-      } catch (err) {
-        console.warn('Storage upload failed:', err);
-        toast('تعذر الرفع إلى Firebase Storage — فعّل Storage في Firebase Console أو استخدم تبويب الرابط الذكي');
-        if (btn) { btn.disabled = false; btn.textContent = 'إرسال'; }
-        return;
+      if (btn) { btn.disabled = true; btn.textContent = 'جاري التجهيز...'; }
+      const imgbbKey = getImgbbKey();
+      const file = state.pendingMediaFile;
+      if (imgbbKey && file.type.startsWith('image/')) {
+        try {
+          const fd = new FormData();
+          fd.append('image', file);
+          const resp = await fetch('https://api.imgbb.com/1/upload?key=' + encodeURIComponent(imgbbKey), { method: 'POST', body: fd });
+          const j = await resp.json();
+          if (j && j.data && j.data.url) {
+            finalUrl = j.data.url;
+            isSmartLink = true;
+          }
+        } catch (err) {
+          console.warn('ImgBB auto-link failed, falling back:', err);
+        }
+      }
+      if (!finalUrl && file.type.startsWith('image/')) {
+        // Zero-config 100% free fallback: smart client-side compression (works immediately with NO server!)
+        finalUrl = await new Promise((resolve) => {
+          const rd = new FileReader();
+          rd.onload = (ev) => {
+            const im = new Image();
+            im.onload = () => {
+              const maxSide = 1024;
+              let w = im.width, h = im.height;
+              if (Math.max(w, h) > maxSide) {
+                const ratio = maxSide / Math.max(w, h);
+                w = Math.round(w * ratio);
+                h = Math.round(h * ratio);
+              }
+              const cv = document.createElement('canvas');
+              cv.width = w; cv.height = h;
+              cv.getContext('2d').drawImage(im, 0, 0, w, h);
+              const data = cv.toDataURL('image/webp', 0.8) || cv.toDataURL('image/jpeg', 0.8);
+              resolve(data.length < 480000 ? data : cv.toDataURL('image/jpeg', 0.65));
+            };
+            im.src = ev.target.result;
+          };
+          rd.readAsDataURL(file);
+        });
+        isSmartLink = false;
       }
       if (btn) { btn.disabled = false; btn.textContent = 'إرسال'; }
+      if (!finalUrl) {
+        toast('لإرسال فيديو بدون خدمة مدفوعة، استخدم تبويب الرابط المباشر');
+        return;
+      }
     }
 
     const caption = ($('#chatImgCaption') ? $('#chatImgCaption').value : '').trim();
@@ -2999,20 +3079,44 @@
       toast('لا يوجد إنترنت — حُفظت في الانتظار وستُرسل تلقائياً عند عودة الشبكة');
       return;
     }
+    // Build clean payload compatible with BOTH old and new firestore.rules!
+    const cleanPayload = {
+      id: msg.id,
+      text: msg.text || '',
+      senderUid: msg.senderUid,
+      senderCode: msg.senderCode,
+      senderName: msg.senderName,
+      senderPhoto: msg.senderPhoto || null,
+      createdAt: msg.createdAt
+    };
+    if (msg.replyTo) cleanPayload.replyTo = msg.replyTo;
+    if (msg.img) cleanPayload.img = msg.img;
+    if (msg.media) cleanPayload.media = msg.media;
+    if (msg.audio) cleanPayload.audio = msg.audio;
+    if (msg.scheduledFrom) cleanPayload.scheduledFrom = msg.scheduledFrom;
+
     try {
       await state.fbDb.collection('communities').doc(rc)
-        .collection('messages').doc(msg.id).set(msg);
+        .collection('messages').doc(msg.id).set(cleanPayload);
       state.roomMessages.set(msg.id, { ...msg, status: 'sent' });
       saveRoomCache(rc);
       renderRoomMessages();
     } catch (e) {
       console.warn('Message send failed:', e);
-      state.roomMessages.set(msg.id, { ...msg, status: 'pending' });
-      state.offlineMsgQueue.push({ roomCode: rc, msg });
-      saveLocal();
-      saveRoomCache(rc);
-      renderRoomMessages();
-      toast('حُفظت الرسالة في الانتظار وستُرسل عند توفر الاتصال');
+      const errCode = (e && e.code) || '';
+      if (errCode === 'permission-denied') {
+        state.roomMessages.set(msg.id, { ...msg, status: 'failed' });
+        saveRoomCache(rc);
+        renderRoomMessages();
+        toast('رُفض الإرسال من Firestore — أعد نشر ملف firestore.rules V2.1 وتأكد من عضويتك');
+      } else {
+        state.roomMessages.set(msg.id, { ...msg, status: 'pending' });
+        state.offlineMsgQueue.push({ roomCode: rc, msg: cleanPayload });
+        saveLocal();
+        saveRoomCache(rc);
+        renderRoomMessages();
+        toast('حُفظت الرسالة في الانتظار وستُرسل عند توفر الاتصال');
+      }
     }
   }
 
@@ -3520,12 +3624,20 @@
           '<div class="sched-row-top"><span>⏰ ' + new Date(s.scheduledAt).toLocaleString('ar-SA', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + '</span></div>' +
           '<div class="sched-row-txt">' + esc(s.text || (s.media ? s.media.url : '')) + '</div>' +
           '<div class="sched-row-acts">' +
-            '<button type="button" class="btn-soft" style="padding:5px 10px;font-size:12px" onclick="MENING.sendScheduledNow(\'' + esc(s.id) + '\')">إرسال الآن</button>' +
-            '<button type="button" class="btn-soft" style="padding:5px 10px;font-size:12px" onclick="MENING.editScheduledMsg(\'' + esc(s.id) + '\')">تعديل</button>' +
-            '<button type="button" class="btn-danger" style="padding:5px 10px;font-size:12px" onclick="MENING.deleteScheduledMsg(\'' + esc(s.id) + '\')">حذف</button>' +
+            '<button type="button" class="btn-soft" style="padding:5px 10px;font-size:12px" data-schnow="' + esc(s.id) + '">إرسال الآن</button>' +
+            '<button type="button" class="btn-soft" style="padding:5px 10px;font-size:12px" data-schedit="' + esc(s.id) + '">تعديل</button>' +
+            '<button type="button" class="btn-danger" style="padding:5px 10px;font-size:12px" data-schdel="' + esc(s.id) + '">حذف</button>' +
           '</div>' +
         '</div>'
       )).join('');
+      body.onclick = (e) => {
+        const b1 = e.target.closest('[data-schnow]');
+        if (b1) { sendScheduledNow(b1.dataset.schnow); return; }
+        const b2 = e.target.closest('[data-schedit]');
+        if (b2) { editScheduledMsg(b2.dataset.schedit); return; }
+        const b3 = e.target.closest('[data-schdel]');
+        if (b3) { deleteScheduledMsg(b3.dataset.schdel); return; }
+      };
     }
     openModal('schedListModal');
   }
@@ -3563,12 +3675,10 @@
       senderCode: normCode(state.user.code),
       senderName: state.user.name || 'مستخدم',
       senderPhoto: state.user.photo || null,
-      media: item.media || null,
       scheduledFrom: item.id,
-      deliveredTo: [],
-      readBy: [],
       createdAt: Date.now()
     };
+    if (item.media) msg.media = item.media;
     state.scheduledMsgs = (state.scheduledMsgs || []).filter((s) => s.id !== item.id);
     saveLocal();
     renderSchedStrip();
@@ -3647,8 +3757,6 @@
     updateReplyBar();
     state.lastMsgSentAt[normCode(r.code)] = Date.now();
 
-    msg.deliveredTo = [];
-    msg.readBy = [];
     await dispatchChatMessage(r, msg);
   }
 
@@ -4730,6 +4838,7 @@
       if (document.visibilityState === 'visible' && isSignedInCloud()) {
         syncPresenceAndIncoming();
         flushOfflineMessages();
+        checkScheduledMsgs();
       }
     });
     // Ask notification permission once on first user click (graceful, non-blocking)
@@ -4806,7 +4915,7 @@
     toggleDark: () => { state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark'; applyPrefs(); scheduleCloudSave(); },
     togglePrefKey: (k) => { state.prefs[k] = state.prefs[k] === false ? true : false; applyPrefs(); scheduleCloudSave(); },
     closeCtx, closeIosPicker, showVersionInfo, toggleMsgReaction,
-    pickChatImage, switchMediaTab, previewSmartUrl, toggleViewOnce, sendChatImage, closeImgViewer, downloadViewerImage,
+    pickChatImage, switchMediaTab, previewSmartUrl, saveImgbbKey, toggleViewOnce, sendChatImage, closeImgViewer, downloadViewerImage,
     setChatFilter, openNewDmModal, startDmByCode, startDmWithContact,
     openWallpaperModal, applyWallpaper,
     startVoiceRec, togglePauseVoiceRec, cancelVoiceRec, sendVoiceRec, onSendBtnClick,
