@@ -22,7 +22,7 @@
     ]
   };
 
-  const APP_VERSION = 'V2.1.1';
+  const APP_VERSION = 'V2.2';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -1444,7 +1444,6 @@
         avatarMarkup(c) +
         '<div class="item-body">' +
           '<div class="item-title">' + esc(c.name) + (c.fav ? ' <span class="fav-star">' + IC.starFill + '</span>' : '') + '</div>' +
-          '<div class="item-code">' + esc(c.code) + '</div>' +
           '<div class="item-meta">' + (c.calls ? c.calls + ' مكالمة · ' + fmtDate(c.lastCall) : 'لم تتصل بعد') + '</div>' +
         '</div>' +
         '<div class="item-actions">' +
@@ -2223,7 +2222,7 @@
           av +
           '<div class="item-body">' +
             '<div class="item-title">' + esc(d.name) + ' <span class="dm-badge">خاص</span></div>' +
-            '<div class="item-preview">' + (c.description ? esc(c.description) : 'محادثة مباشرة · ' + esc(d.code)) + '</div>' +
+            '<div class="item-preview">' + (c.description ? esc(c.description) : 'محادثة مباشرة') + '</div>' +
           '</div>' +
           '<div class="item-actions">' +
             '<button type="button" class="act-ic-btn del" data-delroom="' + esc(c.code) + '" title="حذف المحادثة">' + IC.trash + '</button>' +
@@ -2261,7 +2260,7 @@
     if (r.isDM) {
       const dm = getDmDisplay(r);
       $('#roomName').textContent = dm.name;
-      $('#roomMeta').textContent = state.online ? 'محادثة مباشرة · ' + (dm.code || '') : 'غير متصل — وضع القراءة';
+      $('#roomMeta').textContent = state.online ? 'متصل · محادثة مباشرة' : 'غير متصل — وضع القراءة';
       const av = $('#roomAvatar');
       if (av) {
         av.innerHTML = dm.photo ? '<img src="' + esc(dm.photo) + '" alt="">' : esc((dm.name || 'م')[0]);
@@ -2381,7 +2380,11 @@
           const d = doc.data() || {};
           const existing = state.roomMessages.get(doc.id);
           if (existing && existing.deleted && !d.deleted) { return; }
+          const isBrandNew = !existing && state.roomMessages.size > 0 && d.senderUid !== state.user.uid && !d.deleted && (Date.now() - (d.createdAt || 0) < 15000);
           state.roomMessages.set(doc.id, { ...d, id: doc.id, status: 'sent' });
+          if (isBrandNew && (document.visibilityState === 'hidden' || state.currentScreen !== 'room')) {
+            showMsgNotif(nc, d.senderName || 'رسالة جديدة', d.text || (d.media ? 'صورة/فيديو' : (d.audio ? 'رسالة صوتية' : '')), d.senderPhoto || null);
+          }
         });
         for (const [k, v] of state.roomMessages.entries()) {
           if (v.status === 'sent' && !aliveIds.has(k)) state.roomMessages.delete(k);
@@ -2588,9 +2591,25 @@
         '<div class="msg-foot">' + (pinnedId === m.id ? IC.pin + ' ' : '') + (m.scheduledFrom ? '⏰ ' : '') + '<span>' + stTxt + '</span>' + (isMe ? msgTickHtml(m) : '') + '</div>' +
       '</div>';
     }).join('');
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+    const prevScrollTop = box.scrollTop;
+    const prevScrollHeight = box.scrollHeight;
+    const nearBottom = (prevScrollHeight - prevScrollTop - box.clientHeight) < 120;
+    const prevIds = box._renderedIds || new Set();
+    const curIds = new Set(msgs.map((m) => m.id));
     box.innerHTML = html;
-    if (nearBottom) box.scrollTop = box.scrollHeight;
+    // Apply smooth fade-in ONLY to brand new messages (no flicker on existing ones!)
+    if (prevIds.size > 0) {
+      box.querySelectorAll('.msg-bubble[data-msgid]').forEach((el) => {
+        if (!prevIds.has(el.dataset.msgid)) el.classList.add('msg-enter');
+      });
+    }
+    box._renderedIds = curIds;
+    if (nearBottom) {
+      box.scrollTop = box.scrollHeight;
+    } else {
+      // Rock-solid scroll preservation: NEVER jump back to the top!
+      box.scrollTop = prevScrollTop;
+    }
 
     box.onclick = (e) => {
       const sv = e.target.closest('[data-saveimg]');
@@ -4156,10 +4175,12 @@
     const q = state.prefs.quality || '720p';
     const sizes = { '360p': [640, 360], '720p': [1280, 720], '1080p': [1920, 1080] };
     const [w, h] = sizes[q] || sizes['720p'];
-    return navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       video: video ? { width: { ideal: w }, height: { ideal: h }, facingMode: 'user' } : false
     });
+    stream.getAudioTracks().forEach((t) => { t.enabled = true; });
+    return stream;
   }
 
   function callContact(id, video = false) {
@@ -4304,6 +4325,7 @@
 
     stream.getTracks().forEach((t) => call.pc.addTrack(t, stream));
     showCallScreen({ name, code: resolvedCode, photo, video, stateText: 'جاري الاتصال...' });
+    startRingback();
     attachLocalVideo(stream);
 
     call.on('stream', (remote) => attachRemoteMedia(remote));
@@ -4415,6 +4437,7 @@
         if ($('#callCenter')) $('#callCenter').style.opacity = '0';
       }
     }
+    stopRingback();
     if (!state.callStartedAt) {
       state.callStartedAt = Date.now();
       if ($('#callRing')) $('#callRing').classList.remove('ringing');
@@ -4505,13 +4528,120 @@
     }, 1000);
   }
 
+
+  /* ---------- V2.2: Room Header Routing (DM Contact Sheet vs Community Admin) ---------- */
+  function openRoomHeaderInfo() {
+    const r = state.currentRoom;
+    if (!r) return;
+    if (!r.isDM) {
+      openComAdmin('info');
+      return;
+    }
+    const dm = getDmDisplay(r);
+    const other = (Array.isArray(r.dmPeers) ? r.dmPeers : []).find((p) => p && p.uid !== state.user.uid) || {};
+    const av = $('#dmInfoAvatar');
+    if (av) {
+      av.innerHTML = dm.photo ? '<img src="' + esc(dm.photo) + '" alt="">' : esc((dm.name || 'م')[0]);
+      av.style.background = dm.photo ? 'transparent' : senderColor(dm.code || r.code);
+    }
+    if ($('#dmInfoName')) $('#dmInfoName').textContent = dm.name;
+    if ($('#dmInfoSub')) $('#dmInfoSub').textContent = state.online ? 'محادثة مباشرة خاصة' : 'غير متصل';
+    if ($('#dmInfoAudioBtn')) $('#dmInfoAudioBtn').onclick = () => {
+      closeModal('dmInfoModal');
+      startCall(dm.name, dm.code, false, other.uid || '', dm.photo || null);
+    };
+    if ($('#dmInfoVideoBtn')) $('#dmInfoVideoBtn').onclick = () => {
+      closeModal('dmInfoModal');
+      startCall(dm.name, dm.code, true, other.uid || '', dm.photo || null);
+    };
+    const blkBtn = $('#dmInfoBlockBtn');
+    if (blkBtn) {
+      const blocked = isBlocked(dm.code, other.uid);
+      blkBtn.textContent = blocked ? 'إلغاء الحظر' : 'حظر المستخدم';
+      blkBtn.onclick = () => {
+        if (blocked) unblockUser(dm.code, other.uid);
+        else blockUser(dm.code, dm.name, other.uid);
+        closeModal('dmInfoModal');
+      };
+    }
+    if ($('#dmInfoDelBtn')) $('#dmInfoDelBtn').onclick = () => {
+      closeModal('dmInfoModal');
+      deleteSingleCommunity(r.code);
+    };
+    openModal('dmInfoModal');
+  }
+
+  /* ---------- V2.2: In-App Frosted Message Notification Banner ---------- */
+  let notifRoomCode = '';
+  let notifHideTimer = null;
+  function showMsgNotif(roomCode, senderName, text, photo) {
+    notifRoomCode = normCode(roomCode);
+    const ban = $('#msgNotifBanner');
+    if (!ban) return;
+    const av = $('#msgNotifAvatar');
+    if (av) {
+      av.innerHTML = photo ? '<img src="' + esc(photo) + '" alt="">' : esc((senderName || 'ر')[0]);
+      av.style.background = photo ? 'transparent' : senderColor(senderName || roomCode);
+    }
+    if ($('#msgNotifTitle')) $('#msgNotifTitle').textContent = senderName || 'رسالة جديدة';
+    if ($('#msgNotifText')) $('#msgNotifText').textContent = text || 'رسالة وسائط';
+    ban.classList.add('show');
+    clearTimeout(notifHideTimer);
+    notifHideTimer = setTimeout(() => ban.classList.remove('show'), 4200);
+    if (document.visibilityState === 'hidden' && 'Notification' in window && Notification.permission === 'granted') {
+      try { new Notification(senderName || 'MENING', { body: text || 'رسالة جديدة', icon: 'icon-192.png' }); } catch (_) {}
+    }
+  }
+  function openNotifRoom() {
+    const ban = $('#msgNotifBanner');
+    if (ban) ban.classList.remove('show');
+    if (notifRoomCode) openRoom(notifRoomCode);
+  }
+
+  /* ---------- V2.2: Realistic Phone Ringback Tone (440Hz + 480Hz) ---------- */
+  let ringbackCtx = null;
+  let ringbackTimer = null;
+  function playSingleRingbackBeep() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!ringbackCtx) ringbackCtx = new AC();
+      if (ringbackCtx.state === 'suspended') ringbackCtx.resume().catch(() => {});
+      const now = ringbackCtx.currentTime;
+      const g = ringbackCtx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.09, now + 0.04);
+      g.gain.setValueAtTime(0.09, now + 1.15);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.25);
+      g.connect(ringbackCtx.destination);
+      [440, 480].forEach((freq) => {
+        const osc = ringbackCtx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        osc.connect(g);
+        osc.start(now);
+        osc.stop(now + 1.3);
+      });
+    } catch (_) {}
+  }
+  function startRingback() {
+    stopRingback();
+    playSingleRingbackBeep();
+    ringbackTimer = setInterval(playSingleRingbackBeep, 3200);
+  }
+  function stopRingback() {
+    if (ringbackTimer) { clearInterval(ringbackTimer); ringbackTimer = null; }
+  }
+
   function stopRing() {
+    stopRingback();
     clearInterval(state.ringTimer);
     state.ringTimer = null;
     try { if (navigator.vibrate) navigator.vibrate(0); } catch (_) {}
   }
 
   function endCall(byRemote = false, silent = false, statusOverride = null) {
+    stopRing();
     releaseWakeLock();
     clearInterval(state.callTimer);
     state.callTimer = null;
@@ -4602,7 +4732,25 @@
     state.comHeartbeat = setInterval(() => {
       ref.collection('members').doc(state.user.uid).set({ ts: Date.now() }, { merge: true }).catch(() => {});
     }, 20000);
-    toast('انضممت إلى مكالمة المجتمع');
+    if (state.comMembersUnsub) { try { state.comMembersUnsub(); } catch (_) {} }
+    state.comMembersUnsub = ref.collection('members').onSnapshot((qs) => {
+      const cnt = qs.size || 1;
+      if ($('#tabVideo')) $('#tabVideo').textContent = 'المكالمة الجماعية (' + cnt + ')';
+      const grid = $('#comGrid');
+      if (!grid) return;
+      qs.docs.forEach((doc) => {
+        if (doc.id === state.user.uid) return;
+        const m = doc.data() || {};
+        if (!grid.querySelector('[data-tile="' + doc.id + '"]')) {
+          const tile = document.createElement('div');
+          tile.className = 'com-tile';
+          tile.dataset.tile = doc.id;
+          tile.innerHTML = '<div class="avatar avatar-lg" style="margin:auto">' + esc((m.name || 'ع')[0]) + '</div><div class="tnm">' + esc(m.name || 'عضو') + '</div>';
+          grid.appendChild(tile);
+        }
+      });
+    }, () => {});
+    toast('انضممت إلى المكالمة الجماعية');
   }
 
   function addComTile(id, name, stream, isLocal) {
@@ -4628,6 +4776,8 @@
   function leaveCommunityCall() {
     clearInterval(state.comHeartbeat);
     state.comHeartbeat = null;
+    if (state.comMembersUnsub) { try { state.comMembersUnsub(); } catch (_) {} state.comMembersUnsub = null; }
+    if ($('#tabVideo')) $('#tabVideo').textContent = 'المكالمة الجماعية';
     if (state.currentRoom && isSignedInCloud()) {
       state.fbDb.collection('communityCalls').doc(normCode(state.currentRoom.code))
         .collection('members').doc(state.user.uid).delete().catch(() => {});
@@ -4934,7 +5084,7 @@
     toggleEcFav: () => $('#ecFav').classList.toggle('on'),
     quickCall, callContact, acceptIncoming, rejectIncoming, endCall, toggleMute, toggleCam, toggleSpeaker,
     createCommunity, joinCommunity, closeRoom, switchRoomTab, sendMsg, openMembersModal,
-    openComAdmin, closeComAdmin, switchAdminTab, scrollToPinned, cancelReply, closeMsgCtx,
+    openComAdmin, closeComAdmin, openRoomHeaderInfo, openNotifRoom, switchAdminTab, scrollToPinned, cancelReply, closeMsgCtx,
     openComSettings: () => openComAdmin('info'),
     saveComSettings: () => openComAdmin('info'),
     toggleComApprove: () => $('#comApprove').classList.toggle('on'),
