@@ -187,12 +187,12 @@ service cloud.firestore {
           && isTs(request.resource.data.createdAt)
           && (!hasKey(request.resource.data, 'replyTo') || request.resource.data.replyTo == null || request.resource.data.replyTo is map)
           && request.resource.data.keys().hasOnly([
-            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'img', 'media', 'audio', 'reactions', 'deliveredTo', 'readBy', 'scheduledFrom', 'deleted', 'deletedByMod', 'deletedAt', 'createdAt'
+            'id', 'text', 'senderUid', 'senderCode', 'senderName', 'senderPhoto', 'replyTo', 'img', 'media', 'audio', 'poll', 'reactions', 'deliveredTo', 'readBy', 'scheduledFrom', 'deleted', 'deletedByMod', 'deletedAt', 'createdAt'
           ]);
         allow update: if isSignedIn() && (
           // Any member can toggle reactions, update view-once state, or mark delivered/read receipts
           (isCommunityMember(roomCode)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'img', 'media', 'deliveredTo', 'readBy']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'img', 'media', 'poll', 'deliveredTo', 'readBy']))
           ||
           // Sender or moderator/owner can soft-delete for everyone with audit label
           ((resource.data.senderUid == request.auth.uid || isCommunityMod(roomCode))

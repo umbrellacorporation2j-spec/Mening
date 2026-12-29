@@ -16,13 +16,18 @@
   };
 
   const RTC_CFG = {
+    iceCandidatePoolSize: 10,
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:global.stun.twilio.com:3478' },
+      { urls: 'turn:0.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' },
+      { urls: 'turn:0.peerjs.com:3478?transport=tcp', username: 'peerjs', credential: 'peerjsp' }
     ]
   };
 
-  const APP_VERSION = 'V2.2';
+  const APP_VERSION = 'V2.3';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const LEGACY_DEMO_CODE = 'A7K9M2X4';
 
@@ -2586,6 +2591,7 @@
         replyHtml +
         renderMediaBubble(m, isMe) +
         renderAudioBubble(m) +
+        renderPollBubble(m) +
         (m.text ? '<div class="msg-text">' + esc(m.text) + '</div>' : '') +
         rxHtml +
         '<div class="msg-foot">' + (pinnedId === m.id ? IC.pin + ' ' : '') + (m.scheduledFrom ? '⏰ ' : '') + '<span>' + stTxt + '</span>' + (isMe ? msgTickHtml(m) : '') + '</div>' +
@@ -2604,11 +2610,14 @@
       });
     }
     box._renderedIds = curIds;
-    if (nearBottom) {
+    const lastMsg = msgs[msgs.length - 1];
+    const iJustSent = lastMsg && lastMsg.senderUid === state.user.uid && (Date.now() - (lastMsg.createdAt || 0) < 2500);
+    if (nearBottom || iJustSent || prevIds.size === 0) {
       box.scrollTop = box.scrollHeight;
+      requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
     } else {
-      // Rock-solid scroll preservation: NEVER jump back to the top!
       box.scrollTop = prevScrollTop;
+      requestAnimationFrame(() => { box.scrollTop = prevScrollTop; });
     }
 
     box.onclick = (e) => {
@@ -2628,6 +2637,8 @@
       if (asp) { e.stopPropagation(); cycleAudioSpeed(asp.dataset.audspd, asp); return; }
       const ask = e.target.closest('[data-audseek]');
       if (ask) { e.stopPropagation(); seekAudio(ask.dataset.audseek, e, ask); return; }
+      const po = e.target.closest('[data-pollopt]');
+      if (po) { e.stopPropagation(); votePoll(po.dataset.pmsg, Number(po.dataset.pollopt)); return; }
       const rx = e.target.closest('[data-react]');
       if (rx) { e.stopPropagation(); toggleMsgReaction(rx.dataset.rmsg, rx.dataset.react); return; }
       const fail = e.target.closest('.msg-bubble.failed');
@@ -2964,6 +2975,9 @@
   }
 
   function openMsgContextMenu(msgId) {
+    $$('.msg-bubble.selected').forEach((el) => el.classList.remove('selected'));
+    const selEl = document.querySelector('.msg-bubble[data-msgid="' + msgId + '"]');
+    if (selEl) selEl.classList.add('selected');
     const m = state.roomMessages.get(msgId);
     const r = state.currentRoom;
     if (!m || !r) return;
@@ -3731,6 +3745,110 @@
   }
 
 
+
+  /* ---------- V2.3: Anchored Popover, Bottom Attach Sheet, Polls & Location ---------- */
+  function toggleChatPopover() {
+    const bg = $('#chatPopoverBg');
+    if (bg) bg.classList.toggle('show');
+  }
+  function closeChatPopover() {
+    const bg = $('#chatPopoverBg');
+    if (bg) bg.classList.remove('show');
+  }
+  function openAttachSheet() {
+    const bg = $('#attachSheetBg');
+    if (bg) bg.classList.add('show');
+  }
+  function closeAttachSheet() {
+    const bg = $('#attachSheetBg');
+    if (bg) bg.classList.remove('show');
+  }
+  function clearCurrentChat() {
+    if (!state.currentRoom) return;
+    deleteSingleCommunity(state.currentRoom.code);
+  }
+  function shareLocationInChat() {
+    const r = state.currentRoom;
+    if (!r) return;
+    if (!navigator.geolocation) { toast('تحديد الموقع غير مدعوم على هذا الجهاز'); return; }
+    toast('جاري جلب الموقع...');
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+      const lat = pos.coords.latitude.toFixed(5);
+      const lng = pos.coords.longitude.toFixed(5);
+      const url = 'https://maps.google.com/?q=' + lat + ',' + lng;
+      await dispatchChatMessage(r, {
+        id: genId('loc'),
+        text: '📍 موقعي الحالي: ' + url,
+        senderUid: state.user.uid,
+        senderCode: normCode(state.user.code),
+        senderName: state.user.name || 'مستخدم',
+        senderPhoto: state.user.photo || null,
+        createdAt: Date.now()
+      });
+    }, () => toast('تعذر الوصول إلى الموقع الجغرافي'));
+  }
+
+  function renderPollBubble(m) {
+    if (!m.poll || !m.poll.question || !Array.isArray(m.poll.options)) return '';
+    const votes = m.poll.votes && typeof m.poll.votes === 'object' ? m.poll.votes : {};
+    const total = Object.keys(votes).length;
+    const myVote = votes[state.user.uid];
+    const optsHtml = m.poll.options.map((opt, idx) => {
+      const cnt = Object.values(votes).filter((v) => Number(v) === idx).length;
+      const pct = total > 0 ? Math.round((cnt / total) * 100) : 0;
+      const voted = Number(myVote) === idx;
+      return '<button type="button" class="poll-opt ' + (voted ? 'voted' : '') + '" data-pmsg="' + esc(m.id) + '" data-pollopt="' + idx + '">' +
+        '<div class="poll-opt-fill" style="width:' + pct + '%"></div>' +
+        '<span>' + esc(opt) + '</span><span>' + (total > 0 ? pct + '%' : '') + '</span>' +
+      '</button>';
+    }).join('');
+    return '<div class="msg-poll"><div class="msg-poll-q">📊 ' + esc(m.poll.question) + '</div>' + optsHtml +
+      '<div style="font-size:11px;opacity:.75;margin-top:3px">' + total + ' تصويت</div></div>';
+  }
+
+  function openPollModal() {
+    if ($('#pollQuestion')) $('#pollQuestion').value = '';
+    if ($('#pollOpt1')) $('#pollOpt1').value = '';
+    if ($('#pollOpt2')) $('#pollOpt2').value = '';
+    if ($('#pollOpt3')) $('#pollOpt3').value = '';
+    openModal('pollModal');
+  }
+
+  async function sendPoll() {
+    const r = state.currentRoom;
+    if (!r) return;
+    const q = ($('#pollQuestion') ? $('#pollQuestion').value : '').trim();
+    const opts = [$('#pollOpt1'), $('#pollOpt2'), $('#pollOpt3')]
+      .map((el) => (el ? el.value : '').trim())
+      .filter(Boolean);
+    if (!q || opts.length < 2) { toast('أدخل السؤال وخيارين على الأقل'); return; }
+    closeModal('pollModal');
+    await dispatchChatMessage(r, {
+      id: genId('poll'),
+      text: '',
+      senderUid: state.user.uid,
+      senderCode: normCode(state.user.code),
+      senderName: state.user.name || 'مستخدم',
+      senderPhoto: state.user.photo || null,
+      poll: { question: q, options: opts, votes: {} },
+      createdAt: Date.now()
+    });
+  }
+
+  async function votePoll(msgId, optIdx) {
+    const m = state.roomMessages.get(msgId);
+    const r = state.currentRoom;
+    if (!m || !m.poll || !r) return;
+    const votes = { ...(m.poll.votes || {}) };
+    votes[state.user.uid] = optIdx;
+    m.poll = { ...m.poll, votes };
+    renderRoomMessages();
+    if (isSignedInCloud()) {
+      state.fbDb.collection('communities').doc(normCode(r.code))
+        .collection('messages').doc(msgId).update({ poll: m.poll }).catch(() => {});
+    }
+  }
+
   async function sendMsg() {
     const r = state.currentRoom;
     if (!r) return;
@@ -4252,7 +4370,19 @@
       }
     };
     pc.oniceconnectionstatechange = () => {
-      if ((pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') && !call.closed) {
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        stopRingback();
+        if (!state.callStartedAt) {
+          state.callStartedAt = Date.now();
+          if ($('#callRing')) $('#callRing').classList.remove('ringing');
+          startCallTimer();
+        }
+      } else if (pc.iceConnectionState === 'failed' && !call.closed) {
+        stopRingback();
+        toast('تعذر عبور الشبكة للصوت — جرّب شبكة Wi-Fi أو خادم TURN خاص');
+        call.closed = true;
+        call.emit('close');
+      } else if (pc.iceConnectionState === 'closed' && !call.closed) {
         call.closed = true;
         call.emit('close');
       }
@@ -4276,6 +4406,8 @@
       const d = snap.data() || {};
       if (isCaller && d.status === 'accepted' && d.answer && !call.answered) {
         call.answered = true;
+        stopRingback();
+        if ($('#callStateBig')) $('#callStateBig').textContent = 'جاري الربط الصوتي...';
         pc.setRemoteDescription(d.answer).then(async () => {
           while (pendingIce.length) { const ice = pendingIce.shift(); try { await pc.addIceCandidate(ice); } catch (_) {} }
         }).catch(() => {});
@@ -4433,6 +4565,7 @@
       rv.srcObject = remote;
       rv.muted = true; // Audio comes cleanly from #remoteAudio with zero echo
       if (remote.getVideoTracks().length) {
+        rv.style.display = 'block';
         rv.play().catch(() => {});
         if ($('#callCenter')) $('#callCenter').style.opacity = '0';
       }
@@ -4539,36 +4672,27 @@
     }
     const dm = getDmDisplay(r);
     const other = (Array.isArray(r.dmPeers) ? r.dmPeers : []).find((p) => p && p.uid !== state.user.uid) || {};
-    const av = $('#dmInfoAvatar');
+    const av = $('#dmPageAvatar');
     if (av) {
       av.innerHTML = dm.photo ? '<img src="' + esc(dm.photo) + '" alt="">' : esc((dm.name || 'م')[0]);
       av.style.background = dm.photo ? 'transparent' : senderColor(dm.code || r.code);
     }
-    if ($('#dmInfoName')) $('#dmInfoName').textContent = dm.name;
-    if ($('#dmInfoSub')) $('#dmInfoSub').textContent = state.online ? 'محادثة مباشرة خاصة' : 'غير متصل';
-    if ($('#dmInfoAudioBtn')) $('#dmInfoAudioBtn').onclick = () => {
-      closeModal('dmInfoModal');
-      startCall(dm.name, dm.code, false, other.uid || '', dm.photo || null);
-    };
-    if ($('#dmInfoVideoBtn')) $('#dmInfoVideoBtn').onclick = () => {
-      closeModal('dmInfoModal');
-      startCall(dm.name, dm.code, true, other.uid || '', dm.photo || null);
-    };
-    const blkBtn = $('#dmInfoBlockBtn');
+    if ($('#dmPageName')) $('#dmPageName').textContent = dm.name;
+    if ($('#dmPageSub')) $('#dmPageSub').textContent = state.online ? 'محادثة مباشرة خاصة' : 'غير متصل';
+    if ($('#dmPageAudioBtn')) $('#dmPageAudioBtn').onclick = () => startCall(dm.name, dm.code, false, other.uid || '', dm.photo || null);
+    if ($('#dmPageVideoBtn')) $('#dmPageVideoBtn').onclick = () => startCall(dm.name, dm.code, true, other.uid || '', dm.photo || null);
+    const blkBtn = $('#dmPageBlockBtn');
     if (blkBtn) {
       const blocked = isBlocked(dm.code, other.uid);
-      blkBtn.textContent = blocked ? 'إلغاء الحظر' : 'حظر المستخدم';
+      blkBtn.innerHTML = '<span>' + (blocked ? 'إلغاء حظر المستخدم' : 'حظر المستخدم') + '</span><span></span>';
       blkBtn.onclick = () => {
         if (blocked) unblockUser(dm.code, other.uid);
         else blockUser(dm.code, dm.name, other.uid);
-        closeModal('dmInfoModal');
+        openRoomHeaderInfo();
       };
     }
-    if ($('#dmInfoDelBtn')) $('#dmInfoDelBtn').onclick = () => {
-      closeModal('dmInfoModal');
-      deleteSingleCommunity(r.code);
-    };
-    openModal('dmInfoModal');
+    if ($('#dmPageDelBtn')) $('#dmPageDelBtn').onclick = () => deleteSingleCommunity(r.code);
+    go('dm-info');
   }
 
   /* ---------- V2.2: In-App Frosted Message Notification Banner ---------- */
@@ -5101,7 +5225,7 @@
     setChatFilter, openNewDmModal, startDmByCode, startDmWithContact,
     openWallpaperModal, applyWallpaper,
     startVoiceRec, togglePauseVoiceRec, cancelVoiceRec, sendVoiceRec, onSendBtnClick,
-    openScheduleModal, setSchedPreset, saveScheduledMsg, openSchedListModal, editScheduledMsg, deleteScheduledMsg, sendScheduledNow,
+    toggleChatPopover, closeChatPopover, openAttachSheet, closeAttachSheet, clearCurrentChat, shareLocationInChat, openPollModal, sendPoll, openScheduleModal, setSchedPreset, saveScheduledMsg, openSchedListModal, editScheduledMsg, deleteScheduledMsg, sendScheduledNow,
     openBlockedModal, blockUser, unblockUser, _isBlocked: isBlocked, _resetAccountState: resetAccountState,
     // Test helpers (read-only / deterministic unit verification)
     _state: state,
